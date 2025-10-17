@@ -1,3 +1,5 @@
+{% load socialaccount %}
+{% load google_oauth_tags %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -222,6 +224,63 @@
             color: #00152f;
         }
 
+        /* Google Sign-in Button */
+        .social-login {
+            margin: 1.5rem 0;
+            text-align: center;
+        }
+
+        .divider {
+            display: flex;
+            align-items: center;
+            margin: 1.5rem 0;
+            color: #6c757d;
+            font-size: 0.9rem;
+        }
+
+        .divider::before,
+        .divider::after {
+            content: '';
+            flex: 1;
+            height: 1px;
+            background: #dee2e6;
+        }
+
+        .divider span {
+            padding: 0 1rem;
+            background: #ffffff;
+        }
+
+        .google-login-btn {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+            padding: 0.875rem 1rem;
+            background: #ffffff;
+            color: #5f6368;
+            border: 2px solid #dadce0;
+            border-radius: 8px;
+            font-size: 0.95rem;
+            font-weight: 500;
+            text-decoration: none;
+            transition: all 0.2s ease;
+            gap: 0.75rem;
+        }
+
+        .google-login-btn:hover {
+            background: #f8f9fa;
+            border-color: #c5c7ca;
+            color: #3c4043;
+            text-decoration: none;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+        }
+
+        .google-icon {
+            width: 20px;
+            height: 20px;
+        }
+
         /* Admin role styling */
         .admin-notice {
             background: #fff3cd;
@@ -307,6 +366,22 @@
                 <div class="registration-header">
                     <h2 class="registration-title">Create Account</h2>
                     <p class="registration-subtitle">Join the RUPP community</p>
+                    <div class="d-grid gap-2 my-3">
+                        {% google_oauth_configured as google_configured %}
+                        {% if google_configured %}
+                            {% safe_google_signup_url as google_signup_url %}
+                            <a href="{{ google_signup_url }}" class="google-login-btn" style="margin-bottom: 20px; display:flex;align-items:center;justify-content:center;gap:10px;" id="google-signup-btn">
+                                <svg class="google-icon" viewBox="0 0 24 24">
+                                    <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+                                    <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+                                    <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
+                                    <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
+                                </svg>
+                                Sign up with Google
+                            </a>
+                        {% endif %}
+                    </div>
+                    
                 </div>
                 
                 <!-- Django Messages -->
@@ -364,7 +439,7 @@
                     </div>
 
                     <!-- Account Type -->
-                    <div class="mb-3">
+                    {% comment %} <div class="mb-3">
                         <label for="userRole" class="form-label">Account Type</label>
                         <select class="form-select" id="userRole" name="userRole" required>
                             <option value="">Select Account Type</option>
@@ -372,11 +447,11 @@
                             <option value="guest" {% if request.POST.userRole == 'guest' %}selected{% endif %}>User</option>
                         </select>
                         <div class="form-text text-muted">Select your role at the university</div>
-                    </div>
+                    </div> {% endcomment %}
 
                     <!-- Faculty and Department -->
                     <div class="form-row">
-                        <div class="form-group">
+                        {% comment %} <div class="form-group">
                             <label class="form-label" for="faculty">Faculty</label>
                             <select id="faculty" name="faculty" class="form-select">
                                 <option value="">Select Faculty</option>
@@ -393,8 +468,8 @@
                                 <option value="library" {% if request.POST.faculty == 'library' %}selected{% endif %}>Library Services</option>
                                 <option value="other" {% if request.POST.faculty == 'other' %}selected{% endif %}>Other</option>
                             </select>
-                        </div>
-                        <div class="form-group">
+                        </div> {% endcomment %}
+                        {% comment %} <div class="form-group">
                             <label class="form-label" for="department">Department</label>
                             <select id="department" name="department" class="form-select">
                                 <option value="">Select Department</option>
@@ -415,7 +490,7 @@
                                 <option value="management" {% if request.POST.department == 'management' %}selected{% endif %}>Management</option>
                                 <option value="marketing" {% if request.POST.department == 'marketing' %}selected{% endif %}>Marketing</option>
                             </select>
-                        </div>
+                        </div> {% endcomment %}
                     </div>
 
                     <!-- Password Field -->
@@ -459,6 +534,17 @@
                     </button>
                 </form>
 
+                <!-- Google Sign-up Option -->
+                {% load google_oauth_tags %}
+                {% google_oauth_configured as google_configured %}
+                {% if google_configured %}
+                <div class="divider">
+                    <span>or</span>
+                </div>
+
+                
+                {% endif %}
+
                 <div class="secondary-actions">
                     <p>Already have an account? <a href="{% url 'accounts:login' %}">Login here</a></p>
                 </div>
@@ -467,6 +553,18 @@
     </div>
 
     <script>
+        // Show message if Google login is not configured
+        document.addEventListener('DOMContentLoaded', function() {
+            var googleBtn = document.getElementById('google-login-btn');
+            if (googleBtn) {
+                googleBtn.addEventListener('click', function(e) {
+                    if (!googleBtn.getAttribute('href') || googleBtn.getAttribute('href') === '#') {
+                        e.preventDefault();
+                        alert('Google login is not configured. Please contact admin.');
+                    }
+                });
+            }
+        });
         // Client-side validation before form submission
         document.getElementById('registerForm').addEventListener('submit', function(e) {
             const password = document.getElementById('password').value;

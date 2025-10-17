@@ -6,6 +6,22 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Service & Support | RUPP Room Booking</title>
     <link rel="stylesheet" href="{% static 'UserPage/css/service.css' %}">
+    <style>
+    @media (max-width: 600px) {
+        body, html { font-size: 15px; padding: 0; margin: 0; }
+        .header { flex-direction: column; align-items: flex-start; padding: 10px 5px; }
+        .logo img { width: 40px; height: 40px; }
+        .logo div { font-size: 1.1em; }
+        .nav { flex-direction: column; width: 100%; }
+        .nav-item { display: block; width: 100%; padding: 10px 0; text-align: left; }
+        .main-container, .container { padding: 5px; }
+        .hero-section h1 { font-size: 1.2em; }
+        .form-control, textarea { font-size: 1em; padding: 8px; }
+        .form-group { flex-direction: column; width: 100%; }
+        .service-btn { width: 100%; font-size: 1.1em; padding: 12px 0; }
+        .alert { font-size: 1em; }
+    }
+    </style>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
     <script src="{% static 'UserPage/js/service.js' %}" defer></script>
 </head>
@@ -23,6 +39,7 @@
             <a href="{% url 'accounts:setting' %}" class="nav-item">Setting</a>
             <a href="{% url 'accounts:about_us' %}" class="nav-item">About us</a>
             <a href="{% url 'accounts:service' %}" class="nav-item active">Service</a>
+            <a href="{% url 'accounts:logout' %}" class="nav-item" style="color:#e74c3c;"><i class="fas fa-sign-out-alt"></i> Log Out</a>
         </div>
     </div>
 
@@ -107,10 +124,7 @@
                     </div>
                 </div>
                 <div class="faq-item">
-                    <div class="faq-question" onclick="toggleFAQ(this)">
-                        <h3>How do I reset my password?</h3>
-                        <i class="fas fa-chevron-down"></i>
-                    </div>
+                    
                     <div class="faq-answer">
                         <p>Go to the Settings page and select "Change Password". You'll need to enter your current password and set a new one. Make sure your new password meets the security requirements.</p>
                     </div>
@@ -155,7 +169,7 @@
                         <li><a href="{% url 'accounts:booking' %}"><i class="fas fa-calendar-check"></i> Room Booking</a></li>
                         <li><a href="{% url 'accounts:booked' %}"><i class="fas fa-list"></i> My Bookings</a></li>
                         <li><a href="#faq"><i class="fas fa-question-circle"></i> Help / FAQ</a></li>
-                        <li><a href="{% url 'admin:index' %}"><i class="fas fa-user-shield"></i> Admin Login</a></li>
+                        {% comment %} <li><a href="{% url 'admin:index' %}"><i class="fas fa-user-shield"></i> Admin Login</a></li> {% endcomment %}
                     </ul>
                 </div>
 
@@ -228,16 +242,10 @@
                     <div class="step-number">3</div>
                     <div class="step-content">
                         <h3>Fill Booking Details</h3>
-                        <p>Complete the booking form with your information and purpose of use. Provide accurate details for approval.</p>
+                        <p>Complete the booking form with your information and purpose of use. Your booking will be confirmed immediately.</p>
                     </div>
                 </div>
-                <div class="step">
-                    <div class="step-number">4</div>
-                    <div class="step-content">
-                        <h3>Confirm & Wait</h3>
-                        <p>Review your booking details and submit. You'll receive email confirmation once your booking is approved.</p>
-                    </div>
-                </div>
+                
             </div>
         </section>
 

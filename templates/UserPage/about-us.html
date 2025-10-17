@@ -2,6 +2,20 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <style>
+    @media (max-width: 600px) {
+        body, html { font-size: 15px; padding: 0; margin: 0; }
+        .header { flex-direction: column; align-items: flex-start; padding: 10px 5px; }
+        .logo img { width: 40px; height: 40px; }
+        .logo div { font-size: 1.1em; }
+        .nav { flex-direction: column; width: 100%; }
+        .nav-item { display: block; width: 100%; padding: 10px 0; text-align: left; }
+        .container { padding: 5px; }
+        .section-title { font-size: 1em; }
+        .alert { font-size: 1em; }
+    }
+    </style>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>About Us | RUPP Room Booking System</title>
@@ -22,6 +36,7 @@
             <a href="{% url 'accounts:setting' %}" class="nav-item">Setting</a>
             <a href="{% url 'accounts:about_us' %}" class="nav-item active">About us</a>
             <a href="{% url 'accounts:service' %}" class="nav-item">Service</a>
+            <a href="{% url 'accounts:logout' %}" class="nav-item" style="color:#e74c3c;"><i class="fas fa-sign-out-alt"></i> Log Out</a>
         </div>
     </div>
 

@@ -1,3 +1,383 @@
+# Import required decorators
+from django.http import JsonResponse, HttpResponse
+from django.views.decorators.http import require_GET
+from django.contrib.auth.decorators import login_required
+from django.db.models import Q
+from django.utils import timezone
+import datetime
+# AJAX endpoint for real-time room list
+@require_GET
+def ajax_room_list(request):
+    from booking.models import Room
+    rooms = Room.objects.all().order_by('room_number')
+    room_list = []
+    for room in rooms:
+        room_list.append({
+            'id': room.id,
+            'name': room.name,
+            'room_number': room.room_number,
+            'capacity': room.capacity,
+            'room_type': room.room_type,
+            'is_available': room.is_available,
+            'description': room.description,
+            'equipment': room.equipment,
+            'image_url': room.image.url if hasattr(room, 'image') and room.image else '',
+        })
+    return JsonResponse({'rooms': room_list})
+
+
+@login_required
+@require_GET
+def analytics_buildings(request):
+    """Return list of buildings derived from Room entries."""
+    try:
+        from booking.models import Room
+        buildings = []
+        seen = set()
+        for r in Room.objects.select_related('building').all():
+            # prefer building.name if exists
+            bname = None
+            if hasattr(r, 'building') and r.building:
+                bname = getattr(r.building, 'name', None) or str(r.building)
+            if not bname:
+                bname = getattr(r, 'building_name', None) or ''
+            if not bname:
+                # try location parse fallback
+                loc = getattr(r, 'location', '')
+                if loc:
+                    bname = loc.split(',')[0].strip()
+            if not bname:
+                continue
+            if bname in seen:
+                continue
+            seen.add(bname)
+            buildings.append({'name': bname})
+        buildings = sorted(buildings, key=lambda x: x['name'])
+        return JsonResponse({'buildings': buildings})
+    except Exception as e:
+        return JsonResponse({'error': str(e)}, status=500)
+
+
+@login_required
+@require_GET
+def analytics_rooms(request):
+    """Return list of rooms; optional ?building= filter to narrow by building name."""
+    building = request.GET.get('building')
+    try:
+        from booking.models import Room
+        qs = Room.objects.all()
+        if building:
+            # try matching building relation or building_name or location
+            qs = qs.filter(
+                Q(building__name__icontains=building) | Q(building_name__icontains=building) | Q(location__icontains=building)
+            )
+        rooms = qs.order_by('room_number').values('id', 'name', 'room_number')
+        return JsonResponse({'rooms': list(rooms)})
+    except Exception as e:
+        return JsonResponse({'error': str(e)}, status=500)
+
+from django.shortcuts import render
+from django.contrib.auth.decorators import login_required
+from django.views.decorators.http import require_GET
+
+# ...existing code...
+
+@login_required
+def booked_view(request):
+    """View for showing user's bookings: upcoming and history (past)."""
+    try:
+        from booking.models import Booking
+        from django.utils import timezone
+        now = timezone.now()
+        upcoming_bookings = Booking.objects.filter(
+            user=request.user,
+            end_time__gte=now
+        ).order_by('start_time')
+        past_bookings = Booking.objects.filter(
+            user=request.user,
+            end_time__lt=now
+        ).order_by('-start_time')
+        # Active bookings are upcoming confirmed bookings
+        active_count = upcoming_bookings.filter(status='confirmed').count()
+        confirmed_count = upcoming_bookings.filter(status='confirmed').count()
+        cancelled_count = upcoming_bookings.filter(status='cancelled').count()
+    except ImportError:
+        upcoming_bookings = []
+        past_bookings = []
+        active_count = 0
+        confirmed_count = 0
+        cancelled_count = 0
+    context = {
+        'user': request.user,
+        'bookings': upcoming_bookings,
+        'past_bookings': past_bookings,
+        'active_count': active_count,
+        'confirmed_count': confirmed_count,
+        'cancelled_count': cancelled_count,
+    }
+    return render(request, 'UserPage/booked.html', context)
+
+
+@login_required
+def predictive_dashboard(request):
+    """Render the predictive analytics dashboard page for admins.
+
+    This view requires the user to be logged in and will redirect non-admins.
+    """
+    # Simple access control -- ensure admin
+    if get_user_role(request.user) != 'Admin':
+        messages.error(request, 'Access denied. Admin privileges required.')
+        return redirect('accounts:admin_dashboard')
+    return render(request, 'AdminPage/predictive_dashboard.html')
+
+
+@login_required
+@require_GET
+def predictive_analytics_data(request):
+    """Return JSON with simple sample predictions or computed values from bookings.
+    Response format:
+    {
+      labels: [...],
+      values: [...],
+      top_rooms: [{name: str, predicted_usage: float}, ...]
+    }
+    """
+    # Ensure admin access
+    if get_user_role(request.user) != 'Admin':
+        return JsonResponse({'error': 'admin_required'}, status=403)
+
+    # Support query params: force (1), building, room, horizon
+    force = request.GET.get('force') in ('1', 'true', 'True')
+    building = request.GET.get('building')
+    room = request.GET.get('room')
+    try:
+        horizon = int(request.GET.get('horizon') or 7)
+    except Exception:
+        horizon = 7
+
+    from django.core.cache import cache
+    cache_key = f'predictive_analytics_data:{building or "all"}:{room or "all"}:{horizon}'
+    # If cache exists and not forced, return it
+    if not force:
+        cached = cache.get(cache_key)
+        if cached:
+            return JsonResponse(cached)
+        # fallback: try reading file cache written by management command
+        try:
+            import json, os
+            from django.conf import settings
+            file_path = os.path.join(settings.BASE_DIR, 'predictive_cache', f"{cache_key}.json")
+            if os.path.exists(file_path):
+                with open(file_path, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                return JsonResponse(data)
+        except Exception:
+            pass
+
+    # Otherwise compute on-demand (may be heavier)
+    try:
+        # Reuse logic similar to management command but support building/room/horizon
+        from booking.models import Booking, Room
+        from django.db.models import Count
+
+        try:
+            import pandas as pd
+        except Exception:
+            pd = None
+
+        try:
+            from prophet import Prophet
+            has_prophet = True
+        except Exception:
+            has_prophet = False
+
+        now = timezone.now()
+        today = now.date()
+        window_days = 180
+        start_date = today - datetime.timedelta(days=window_days)
+        start = timezone.make_aware(datetime.datetime.combine(start_date, datetime.time.min))
+
+        qs = Booking.objects.filter(start_time__gte=start).select_related('room')
+        if building:
+            qs = qs.filter(room__building__name__icontains=building)
+        if room:
+            qs = qs.filter(room__name__icontains=room)
+
+        if not qs.exists():
+            # fallback to all historical bookings (management command uses this fallback)
+            qs = Booking.objects.select_related('room').all()
+            if building:
+                qs = qs.filter(room__building__name__icontains=building)
+            if room:
+                qs = qs.filter(room__name__icontains=room)
+            if not qs.exists():
+                raise RuntimeError('No booking data for requested filters')
+
+        # compute per-room predictions for top rooms
+        recent_room_counts = qs.values('room_id', 'room__name').annotate(count=Count('id')).order_by('-count')
+        top_room_ids = [r['room_id'] for r in recent_room_counts[:20]]
+
+        room_predictions = {}
+
+        for room_id in top_room_ids:
+            room_name = Room.objects.filter(id=room_id).values_list('name', flat=True).first() or f'Room {room_id}'
+            daily_qs = qs.filter(room_id=room_id).values('start_time__date').annotate(cnt=Count('id'))
+
+            if pd is not None:
+                df = pd.DataFrame([{'ds': r['start_time__date'], 'y': r['cnt']} for r in daily_qs])
+                if df.empty:
+                    preds = [0] * horizon
+                    lower = None
+                    upper = None
+                else:
+                    df['ds'] = pd.to_datetime(df['ds'], errors='coerce')
+                    ds_nonnull = df['ds'].dropna()
+                    if ds_nonnull.empty:
+                        preds = [0] * horizon
+                        lower = None
+                        upper = None
+                    else:
+                        s_date = ds_nonnull.min()
+                        e_date = ds_nonnull.max()
+                        if pd.isna(s_date) or pd.isna(e_date):
+                            window = min(7, len(df))
+                            avg = int(df['y'].tail(window).mean()) if window > 0 else 0
+                            preds = [avg] * horizon
+                            lower = [max(0, int(avg * 0.8))] * horizon
+                            upper = [int(avg * 1.2)] * horizon
+                        else:
+                            idx = pd.date_range(start=s_date, end=e_date)
+                            df = df.set_index('ds').reindex(idx).fillna(0).rename_axis('ds').reset_index()
+                            df.columns = ['ds', 'y']
+                            if has_prophet:
+                                m = Prophet(seasonality_mode='additive', yearly_seasonality=False, weekly_seasonality=True, daily_seasonality=False)
+                                m.fit(df)
+                                future = m.make_future_dataframe(periods=horizon)
+                                fcst = m.predict(future)
+                                preds = fcst['yhat'][-horizon:].round().clip(lower=0).astype(int).tolist()
+                                lower = fcst['yhat_lower'][-horizon:].round().clip(lower=0).astype(int).tolist()
+                                upper = fcst['yhat_upper'][-horizon:].round().clip(lower=0).astype(int).tolist()
+                            else:
+                                window = min(7, len(df))
+                                avg = int(df['y'].tail(window).mean()) if window > 0 else 0
+                                preds = [avg] * horizon
+                                lower = [max(0, int(avg * 0.8))] * horizon
+                                upper = [int(avg * 1.2)] * horizon
+                room_predictions[room_id] = {'name': room_name, 'preds': preds, 'lower': lower, 'upper': upper}
+            else:
+                # ORM heuristic
+                counts_by_weekday = {i: 0 for i in range(7)}
+                for r in daily_qs:
+                    d = r['start_time__date']
+                    wd = d.weekday()
+                    counts_by_weekday[wd] += r['cnt']
+                preds = []
+                for i in range(1, horizon + 1):
+                    d = today + datetime.timedelta(days=i)
+                    wd = d.weekday()
+                    preds.append(int(counts_by_weekday.get(wd, 0) / max(1, (window_days / 7))))
+                room_predictions[room_id] = {'name': room_name, 'preds': preds, 'lower': None, 'upper': None}
+
+        # Identify the highest-demand room by average predicted count
+        ranked = []
+        for rid, info in room_predictions.items():
+            avg_pred = sum(info['preds']) / max(1, horizon)
+            ranked.append((rid, avg_pred))
+        if not ranked:
+            return JsonResponse({'error': 'no_data', 'message': 'Not enough booking history for the selected filters.'}, status=400)
+
+        ranked.sort(key=lambda x: x[1], reverse=True)
+        top_room_id = ranked[0][0]
+        selected = room_predictions[top_room_id]
+
+        # Build top_rooms summary (other rooms sorted by avg predicted usage)
+        top_rooms = []
+        for rid, info in room_predictions.items():
+            avg_pred = sum(info['preds']) / max(1, horizon)
+            predicted_usage = min(1.0, avg_pred / 20.0)
+            top_rooms.append({'name': info['name'], 'predicted_usage': round(predicted_usage, 2)})
+        top_rooms = sorted(top_rooms, key=lambda x: x['predicted_usage'], reverse=True)[:10]
+
+        labels = [(today + datetime.timedelta(days=i)).isoformat() for i in range(1, horizon + 1)]
+        result = {
+            'labels': labels,
+            'values': selected['preds'],
+            'selected_room': selected['name'],
+            'top_rooms': top_rooms
+        }
+        if selected.get('lower') is not None and selected.get('upper') is not None:
+            result['confidence_intervals'] = {'lower': selected['lower'], 'upper': selected['upper']}
+
+        # cache the full result for next requests
+        cache.set(cache_key, result, 24 * 3600)  # cache for 24 hours
+        return JsonResponse(result)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        # Return an error when real data cannot be computed
+        return JsonResponse({'error': 'compute_failed', 'message': str(exc)}, status=500)
+
+# ...existing code...
+
+@login_required
+def booking_view(request):
+    """Room booking page."""
+    return render(request, 'UserPage/booking.html')
+
+# ...existing code...
+
+@login_required
+def room_schedule_view(request):
+    """Stub view for room schedule page. Replace with real logic as needed."""
+    return render(request, 'UserPage/room_schedule.html')
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_GET
+
+@csrf_exempt
+@require_GET
+def api_room_bookings(request):
+    """
+    Return all bookings as JSON for FullCalendar. This endpoint returns all booking history for all users, not just the current user. Supports filtering by room and date range for calendar UI.
+    """
+    room_id = request.GET.get('room_id')
+    start = request.GET.get('start')
+    end = request.GET.get('end')
+    # Get all bookings (not filtered by user)
+    qs = Booking.objects.select_related('room', 'user').all()
+    if room_id:
+        qs = qs.filter(room_id=room_id)
+    if start and end:
+        qs = qs.filter(start_time__lt=end, end_time__gt=start)
+    events = []
+    for booking in qs:
+        # Robust building/location extraction
+        building = getattr(booking.room, 'building_name', '')
+        location = getattr(booking.room, 'location', '')
+        if not building and location:
+            import re
+            match = re.search(r'(Building|Bldg)\s*[A-Za-z0-9]+', location)
+            if match:
+                building = match.group(0)
+            else:
+                building = location.split(',')[0].strip()
+        events.append({
+            'id': booking.id,
+            'title': f"{booking.room.name} ({booking.room.room_number}) - {booking.user.get_full_name() or booking.user.username}",
+            'start': booking.start_time.isoformat(),
+            'end': booking.end_time.isoformat(),
+            'room': booking.room.room_number,
+            'room_id': booking.room.id,
+            'room_name': booking.room.name,
+            'room_number': booking.room.room_number,
+            'building': building,
+            'location': location,
+            'status': booking.status,
+            'user': booking.user.get_full_name() or booking.user.username,
+            'user_id': booking.user.id,
+            'purpose': booking.purpose,
+        })
+    return JsonResponse(events, safe=False)
+
 from django.shortcuts import render, redirect
 from django.contrib.auth import login, authenticate, logout, get_user_model
 from django.contrib.auth.decorators import login_required
@@ -10,6 +390,22 @@ from django.http import JsonResponse
 from django.utils import timezone
 from django.db.models import Q
 from functools import wraps
+from django.views.decorators.http import require_GET
+from booking.models import Room, Booking
+
+# ...existing code...
+def get_user_role(user):
+    """Return 'Admin' if user is in Admin group, else 'User'."""
+    if user.groups.filter(name='Admin').exists():
+        return 'Admin'
+    return 'User'
+
+
+# ...existing code...
+
+# Place these after user_required is defined
+
+# ...existing code...
 
 # Get the custom User model
 User = get_user_model()
@@ -63,7 +459,121 @@ def role_redirect(view_func):
             return redirect('accounts:admin_dashboard')
         else:
             return redirect('accounts:user_dashboard')
+
     return wrapper
+
+# ============================================================================
+# CALENDAR VIEWS (MOVED BELOW DECORATORS)
+# ============================================================================
+
+    try:
+        from booking.models import Booking
+        # ...existing code...
+        context = {
+            'user': request.user,
+            'user_role': user_role,
+            'bookings': upcoming_bookings,  # Only show upcoming bookings in main list
+            'pending_bookings': pending_bookings,
+            'confirmed_bookings': confirmed_bookings,
+            'cancelled_bookings': cancelled_bookings,
+            'completed_bookings': completed_bookings,
+            'upcoming_bookings': upcoming_bookings,
+            'past_bookings': past_bookings,  # For booking history section
+            'today_bookings': today_bookings,
+            'recent_bookings': recent_bookings,
+            'total_bookings': total_bookings,
+            'pending_count': pending_count,
+            'confirmed_count': confirmed_count,
+            'cancelled_count': cancelled_count,
+            'completed_count': completed_count,
+        }
+    except ImportError:
+        # Fallback if booking models don't exist
+        context = {
+            'user': request.user,
+            'user_role': get_user_role(request.user),
+            'bookings': [],
+            'pending_bookings': [],
+            'confirmed_bookings': [],
+            'cancelled_bookings': [],
+            'completed_bookings': [],
+            'upcoming_bookings': [],
+            'past_bookings': [],
+            'today_bookings': [],
+            'recent_bookings': [],
+            'total_bookings': 0,
+            'pending_count': 0,
+            'confirmed_count': 0,
+            'cancelled_count': 0,
+            'completed_count': 0,
+        }
+    return render(request, 'UserPage/booked.html', context)
+def admin_service_view(request):
+    """Admin Service page"""
+    user_role = get_user_role(request.user)
+    context = {
+        'user': request.user,
+        'user_role': user_role,
+    }
+    return render(request, 'AdminPage/service.html', context)
+
+@login_required
+@admin_required
+def admin_setting_view(request):
+    """Admin Settings page with profile update functionality"""
+    from django.contrib.auth.forms import PasswordChangeForm
+    from django.contrib.auth import update_session_auth_hash
+    import json
+
+    user_role = get_user_role(request.user)
+    password_form = PasswordChangeForm(request.user)
+
+    if request.method == 'POST' and request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+        try:
+            data = json.loads(request.body)
+            user = request.user
+            
+            # Update user fields
+            user.first_name = data.get('first_name', user.first_name)
+            user.last_name = data.get('last_name', user.last_name)
+            user.faculty = data.get('faculty', user.faculty)
+            user.department = data.get('department', user.department)
+            user.phone_number = data.get('phone_number', user.phone_number)
+            
+            # Save the user
+            user.save()
+            
+            # Return success response with updated data
+            return JsonResponse({
+                'success': True,
+                'message': 'Profile updated successfully!',
+                'debug_info': {
+                    'first_name': user.first_name,
+                    'last_name': user.last_name,
+                    'email': user.email,
+                    'faculty': user.faculty,
+                    'department': user.department,
+                    'phone_number': user.phone_number
+                }
+            })
+            
+        except json.JSONDecodeError:
+            return JsonResponse({
+                'success': False,
+                'message': 'Invalid data format'
+            }, status=400)
+        except Exception as e:
+            return JsonResponse({
+                'success': False,
+                'message': str(e)
+            }, status=500)
+
+    context = {
+        'user': request.user,
+        'user_role': user_role,
+        'password_form': password_form,
+    }
+    return render(request, 'AdminPage/setting.html', context)
 
 # ============================================================================
 # AUTHENTICATION VIEWS
@@ -71,6 +581,7 @@ def role_redirect(view_func):
 
 # filepath: c:\Users\User\Desktop\Year2\Project_S2\RoomBooking\accounts\views.py
 # Just update the registration view to work with your HTML:
+    # ...existing code...
 
 def register(request):
     """User registration view - Works with your existing HTML"""
@@ -132,29 +643,40 @@ def custom_login_view(request):
     if request.method == 'POST':
         email = request.POST.get('username', '').strip()
         password = request.POST.get('password', '')
-        
-        print(f"Login attempt for: {email}")
-        
+        selected_role = request.POST.get('user_role', '').strip()
+
+        print(f"Login attempt for: {email} as {selected_role}")
+
         user = authenticate(request, email=email, password=password)
         if user is not None:
-            login(request, user)
-            
-            user_role = get_user_role(user)
-            print(f"User: {user.email}, Role: {user_role}")
-            
-            messages.success(request, f'Welcome back, {user.first_name}!')
-            
-            # Role-based redirect
-            if user_role == 'Admin':
-                print("Admin login - redirecting to admin dashboard")
-                return redirect('accounts:admin_dashboard')
+            # Check group membership
+            from django.contrib.auth.models import Group
+            is_admin = user.groups.filter(name='Admin').exists()
+            is_user = user.groups.filter(name='User').exists()
+
+            # Validate role selection
+            if selected_role == 'admin':
+                if is_admin:
+                    login(request, user)
+                    messages.success(request, f'Welcome Admin, {user.first_name}!')
+                    print("Admin login - redirecting to admin dashboard")
+                    return redirect('accounts:admin_dashboard')
+                else:
+                    messages.error(request, 'You do not have admin privileges. Please select the correct account type.')
+            elif selected_role == 'guest':
+                if is_user:
+                    login(request, user)
+                    messages.success(request, f'Welcome back, {user.first_name}!')
+                    print("User login - redirecting to user dashboard")
+                    return redirect('accounts:user_dashboard')
+                else:
+                    messages.error(request, 'You do not have a user account. Please select the correct account type.')
             else:
-                print("User login - redirecting to user dashboard")
-                return redirect('accounts:user_dashboard')
+                messages.error(request, 'Please select your account type.')
         else:
             print("Authentication failed")
             messages.error(request, 'Invalid email or password.')
-    
+
     return render(request, 'SignIn-RegisterPage/login.html')
 
 def custom_logout_view(request):
@@ -173,56 +695,49 @@ def user_dashboard_view(request):
     """User dashboard - UserPage/featureRoom.html"""
     user_role = get_user_role(request.user)
     
-    # Get real room data from database
+    # Show all rooms (available and unavailable) in featureRoom.html
     try:
-        from booking.models import Room
-        rooms = Room.objects.filter(is_available=True).order_by('room_number')
+        from booking.models import Room, Announcement
+        from django.utils import timezone
         
+        rooms = Room.objects.all().order_by('room_number')
         # Convert rooms to format expected by frontend
         rooms_data = []
         for room in rooms:
-            # Build location string
-            location = room.room_number
-            if room.room_number.startswith('A-'):
-                location = f"Building A, {room.room_number}"
-            elif room.room_number.startswith('S-'):
-                location = f"Building STEM, {room.room_number}"
-            elif room.room_number.startswith('L-'):
-                location = f"Library Building, {room.room_number}"
-            elif room.room_number.startswith('B-'):
-                location = f"Business Building, {room.room_number}"
-            elif room.room_number.startswith('G'):
-                location = f"Main Building, {room.room_number}"
-            elif room.room_number.startswith('C'):
-                location = f"Science Building, {room.room_number}"
-            
-            # Parse features from equipment field
-            features = []
-            if room.equipment:
-                features = [feature.strip() for feature in room.equipment.split(',') if feature.strip()]
-            
             rooms_data.append({
                 'id': room.id,
                 'name': room.name,
-                'location': location,
-                'capacity': room.capacity,
-                'type': room.room_type,
-                'features': features,
-                'available': room.is_available and room.availability_status == 'available',
-                'description': room.description or f"Modern {room.get_room_type_display().lower()} with capacity for {room.capacity} people.",
-                'image_url': room.image.url if room.image else '/static/images/default-room.jpg',
                 'room_number': room.room_number,
+                'capacity': room.capacity,
+                'room_type': room.room_type,
+                'available': room.is_available and getattr(room, 'availability_status', 'available') == 'available',
+                'is_available': room.is_available,
+                'availability_status': getattr(room, 'availability_status', 'available'),
+                'description': room.description or f"Modern {room.get_room_type_display().lower()} with capacity for {room.capacity} people.",
+                'image_url': room.image.url if getattr(room, 'image', None) else '',
+                'room_number': room.room_number,
+                'equipment': room.equipment or '',
+                # 'facilities': room.equipment or '',  # Map equipment to facilities for consistency
+                # 'location': getattr(room, 'building_name', 'A') + ' Building',
             })
         
+        # Get active announcements for users
+        announcements = Announcement.objects.filter(
+            is_active=True
+        ).filter(
+            Q(show_until__isnull=True) | Q(show_until__gte=timezone.now())
+        ).order_by('-priority', '-created_at')[:5]  # Show top 5 announcements
+        
     except ImportError:
-        # Fallback if booking models don't exist
         rooms_data = []
+        announcements = []
     
     context = {
         'user': request.user,
         'user_role': user_role,
         'full_name': f"{request.user.first_name} {request.user.last_name}",
         'rooms_data': rooms_data,  # Add real room data
+        'announcements': announcements,  # Add announcements
     }
     
     return render(request, 'UserPage/featureRoom.html', context)
@@ -242,9 +757,12 @@ def booking_view(request):
     try:
         from booking.models import Room, Booking
         
-        # Get available rooms for the form
+        # Get available rooms for the form (for booking selection)
         rooms = Room.objects.filter(is_available=True).order_by('room_number')
-        
+
+        # Build room_building_map: {room_id: building_code}
+        room_building_map = {str(room.id): room.building_name for room in rooms}
+
         # Get selected room details if room_id is provided
         selected_room = None
         if room_id:
@@ -252,19 +770,22 @@ def booking_view(request):
                 selected_room = Room.objects.get(id=room_id, is_available=True)
             except Room.DoesNotExist:
                 selected_room = None
-        
+
         # Get today's date for form minimum date
         today = timezone.now().date()
-        
+
         # Get user's booking statistics
         user_bookings = Booking.objects.filter(user=request.user)
         total_bookings = user_bookings.count()
-        pending_bookings = user_bookings.filter(status='pending').count()
+        # Since there's no pending system anymore, all bookings are confirmed or cancelled
         confirmed_bookings = user_bookings.filter(status='confirmed').count()
-        
+        # Active bookings are upcoming confirmed bookings
+        now = timezone.now()
+        active_bookings = user_bookings.filter(status='confirmed', start_time__gte=now).count()
+
         # Get recent bookings for reference
         recent_bookings = user_bookings.order_by('-created_at')[:5]
-        
+
         # Get buildings if available
         try:
             from booking.models import Building
@@ -277,18 +798,29 @@ def booking_view(request):
                 {'id': 3, 'name': 'Library Building', 'code': 'L'},
                 {'id': 4, 'name': 'Business Building', 'code': 'B'},
             ]
-        
+
         # Get room types for filtering
         room_types = Room.ROOM_TYPES
-        
+
         # Check if user has reached daily booking limit
         daily_bookings = user_bookings.filter(
             start_time__date=today,
             status__in=['confirmed', 'pending']
         ).count()
-        
+
         can_book_today = daily_bookings < 3  # Maximum 3 bookings per day
-        
+
+        # Get active announcements for users
+        try:
+            from booking.models import Announcement
+            announcements = Announcement.objects.filter(
+                is_active=True
+            ).filter(
+                Q(show_until__isnull=True) | Q(show_until__gte=timezone.now())
+            ).order_by('-priority', '-created_at')[:3]  # Show top 3 announcements on booking page
+        except ImportError:
+            announcements = []
+
         context = {
             'user': request.user,
             'user_role': user_role,
@@ -297,17 +829,19 @@ def booking_view(request):
             'room_types': room_types,
             'today': today,
             'total_bookings': total_bookings,
-            'pending_bookings': pending_bookings,
+            'active_bookings': active_bookings,
             'confirmed_bookings': confirmed_bookings,
             'recent_bookings': recent_bookings,
             'can_book_today': can_book_today,
             'daily_bookings': daily_bookings,
             'max_daily_bookings': 3,
+            'announcements': announcements,  # Add announcements
             # Autofill parameters
             'selected_room': selected_room,
             'autofill_room_id': room_id,
             'autofill_date': date_param,
             'autofill_time': time_param,
+            'room_building_map': room_building_map,
         }
         
     except ImportError:
@@ -348,147 +882,30 @@ def booking_view(request):
             'can_book_today': True,
             'daily_bookings': 0,
             'max_daily_bookings': 3,
+            'announcements': [],  # No announcements in fallback mode
         }
     
     return render(request, 'UserPage/booking.html', context)
-
-@login_required
-@user_required
-def booked_view(request):
-    """User's bookings - UserPage/booked.html"""
-    user_role = get_user_role(request.user)
-    
-    # Get user's bookings
-    try:
-        from booking.models import Booking
-        
-        # Get all bookings for the user
-        bookings = Booking.objects.filter(user=request.user).order_by('-start_time')
-        
-        # Separate bookings by status
-        pending_bookings = bookings.filter(status='pending')
-        confirmed_bookings = bookings.filter(status='confirmed')
-        cancelled_bookings = bookings.filter(status='cancelled')
-        completed_bookings = bookings.filter(status='completed')
-        
-        # Get upcoming bookings (confirmed and pending)
-        upcoming_bookings = bookings.filter(
-            start_time__gt=timezone.now(),
-            status__in=['confirmed', 'pending']
-        ).order_by('start_time')
-        
-        # Get past bookings
-        past_bookings = bookings.filter(
-            end_time__lt=timezone.now()
-        ).order_by('-start_time')
-        
-        # Get today's bookings
-        today = timezone.now().date()
-        today_bookings = bookings.filter(
-            start_time__date=today,
-            status__in=['confirmed', 'pending']
-        ).order_by('start_time')
-        
-        # Calculate statistics
-        total_bookings = bookings.count()
-        pending_count = pending_bookings.count()
-        confirmed_count = confirmed_bookings.count()
-        cancelled_count = cancelled_bookings.count()
-        completed_count = completed_bookings.count()
-        
-        # Get booking history for the last 30 days
-        from datetime import timedelta
-        thirty_days_ago = timezone.now() - timedelta(days=30)
-        recent_bookings = bookings.filter(
-            created_at__gte=thirty_days_ago
-        ).order_by('-created_at')
-        
-        # Add cancellation information
-        for booking in bookings:
-            booking.can_cancel = booking.can_cancel() if hasattr(booking, 'can_cancel') else (
-                booking.status in ['pending', 'confirmed'] and 
-                booking.start_time > timezone.now()
-            )
-            booking.can_modify = booking.can_be_modified() if hasattr(booking, 'can_be_modified') else (
-                booking.status == 'pending' and 
-                booking.start_time > timezone.now()
-            )
-        
-        # Handle booking actions
-        if request.method == 'POST':
-            action = request.POST.get('action')
-            booking_id = request.POST.get('booking_id')
-            
-            if action and booking_id:
-                try:
-                    booking = Booking.objects.get(id=booking_id, user=request.user)
-                    
-                    if action == 'cancel':
-                        if booking.can_cancel:
-                            booking.status = 'cancelled'
-                            booking.save()
-                            room = booking.room
-                            # If no other confirmed bookings for this room, mark as available
-                            if not room.bookings.filter(status='confirmed').exclude(id=booking.id).exists():
-                                room.availability_status = 'available'
-                                room.is_available = True
-                                room.save()
-                            messages.success(request, f'Booking for {booking.room.name} has been cancelled.')
-                        else:
-                            messages.error(request, 'This booking cannot be cancelled.')
-                    
-                    elif action == 'request_modification':
-                        if booking.can_modify:
-                            messages.info(request, 'Modification request submitted. Please contact admin for changes.')
-                        else:
-                            messages.error(request, 'This booking cannot be modified.')
-                    
-                    return redirect('accounts:booked')
-                    
-                except Booking.DoesNotExist:
-                    messages.error(request, 'Booking not found.')
-        
-        context = {
-            'user': request.user,
-            'user_role': user_role,
-            'bookings': bookings,
-            'pending_bookings': pending_bookings,
-            'confirmed_bookings': confirmed_bookings,
-            'cancelled_bookings': cancelled_bookings,
-            'completed_bookings': completed_bookings,
-            'upcoming_bookings': upcoming_bookings,
-            'past_bookings': past_bookings,
-            'today_bookings': today_bookings,
-            'recent_bookings': recent_bookings,
-            'total_bookings': total_bookings,
-            'pending_count': pending_count,
-            'confirmed_count': confirmed_count,
-            'cancelled_count': cancelled_count,
-            'completed_count': completed_count,
-        }
-        
-    except ImportError:
-        # Fallback if booking models don't exist
-        context = {
-            'user': request.user,
-            'user_role': user_role,
-            'bookings': [],
-            'pending_bookings': [],
-            'confirmed_bookings': [],
-            'cancelled_bookings': [],
-            'completed_bookings': [],
-            'upcoming_bookings': [],
-            'past_bookings': [],
-            'today_bookings': [],
-            'recent_bookings': [],
-            'total_bookings': 0,
-            'pending_count': 0,
-            'confirmed_count': 0,
-            'cancelled_count': 0,
-            'completed_count': 0,
-        }
-    
-    return render(request, 'UserPage/booked.html', context)
+    # Fallback if booking models don't exist
+    # context = {
+    #     'user': request.user,
+    #     'user_role': get_user_role(request.user),
+    #     'bookings': [],
+    #     'pending_bookings': [],
+    #     'confirmed_bookings': [],
+    #     'cancelled_bookings': [],
+    #     'completed_bookings': [],
+    #     'upcoming_bookings': [],
+    #     'past_bookings': [],
+    #     'today_bookings': [],
+    #     'recent_bookings': [],
+    #     'total_bookings': 0,
+    #     'pending_count': 0,
+    #     'confirmed_count': 0,
+    #     'cancelled_count': 0,
+    #     'completed_count': 0,
+    # }
+    # return render(request, 'UserPage/booked.html', context)
 
 @login_required
 @user_required
@@ -496,10 +913,10 @@ def view_rooms_view(request):
     """View rooms - UserPage/rooms.html (For regular users only)"""
     user_role = get_user_role(request.user)
     
-    # Get available rooms for users
+    # Show all rooms (available and unavailable) to users
     try:
         from booking.models import Room
-        rooms = Room.objects.filter(is_available=True).order_by('room_number')
+        rooms = Room.objects.all().order_by('room_number')
     except ImportError:
         # Fallback if booking models don't exist
         rooms = [
@@ -552,7 +969,7 @@ def admin_view_rooms_view(request):
                 'is_available': room.is_available,
                 'description': room.description,
                 'equipment': room.equipment,
-                'image_url': room.image.url if getattr(room, 'image', None) else '/static/images/default-room.jpg',
+                'image_url': room.image.url if getattr(room, 'image', None) else '/static/images/default-room.png',
             })
 
         # Get room statistics
@@ -593,12 +1010,12 @@ def admin_view_rooms_view(request):
     except ImportError:
         # Fallback if booking models don't exist
         rooms_data = [
-            {'id': 1, 'name': 'Conference Room A', 'room_number': 'A-201', 'capacity': 20, 'room_type': 'conference', 'is_available': True, 'description': 'Modern conference room', 'equipment': 'Projector, Whiteboard', 'image_url': '/static/images/default-room.jpg'},
-            {'id': 2, 'name': 'Computer Lab 1', 'room_number': 'A-206', 'capacity': 30, 'room_type': 'lab', 'is_available': True, 'description': 'Fully equipped computer lab', 'equipment': '30 PCs, Projector', 'image_url': '/static/images/default-room.jpg'},
-            {'id': 3, 'name': 'Lecture Hall', 'room_number': 'A-101', 'capacity': 100, 'room_type': 'classroom', 'is_available': False, 'description': 'Large lecture hall', 'equipment': 'Audio system, Projector', 'image_url': '/static/images/default-room.jpg'},
-            {'id': 4, 'name': 'Chemistry Lab', 'room_number': 'S-309', 'capacity': 25, 'room_type': 'lab', 'is_available': True, 'description': 'Chemistry laboratory', 'equipment': 'Lab equipment, Safety gear', 'image_url': '/static/images/default-room.jpg'},
-            {'id': 5, 'name': 'Study Room 1', 'room_number': 'B-105', 'capacity': 8, 'room_type': 'study', 'is_available': True, 'description': 'Quiet study room', 'equipment': 'Whiteboard, Tables', 'image_url': '/static/images/default-room.jpg'},
-            {'id': 6, 'name': 'Meeting Room B', 'room_number': 'B-202', 'capacity': 15, 'room_type': 'conference', 'is_available': False, 'description': 'Small meeting room', 'equipment': 'TV, Conference phone', 'image_url': '/static/images/default-room.jpg'},
+            {'id': 1, 'name': 'Conference Room A', 'room_number': 'A-201', 'capacity': 20, 'room_type': 'conference', 'is_available': True, 'description': 'Modern conference room', 'equipment': 'Projector, Whiteboard', 'image_url': '/static/images/default-room.png'},
+            {'id': 2, 'name': 'Computer Lab 1', 'room_number': 'A-206', 'capacity': 30, 'room_type': 'lab', 'is_available': True, 'description': 'Fully equipped computer lab', 'equipment': '30 PCs, Projector', 'image_url': '/static/images/default-room.png'},
+            {'id': 3, 'name': 'Lecture Hall', 'room_number': 'A-101', 'capacity': 100, 'room_type': 'classroom', 'is_available': False, 'description': 'Large lecture hall', 'equipment': 'Audio system, Projector', 'image_url': '/static/images/default-room.png'},
+            {'id': 4, 'name': 'Chemistry Lab', 'room_number': 'S-309', 'capacity': 25, 'room_type': 'lab', 'is_available': True, 'description': 'Chemistry laboratory', 'equipment': 'Lab equipment, Safety gear', 'image_url': '/static/images/default-room.png'},
+            {'id': 5, 'name': 'Study Room 1', 'room_number': 'B-105', 'capacity': 8, 'room_type': 'study', 'is_available': True, 'description': 'Quiet study room', 'equipment': 'Whiteboard, Tables', 'image_url': '/static/images/default-room.png'},
+            {'id': 6, 'name': 'Meeting Room B', 'room_number': 'B-202', 'capacity': 15, 'room_type': 'conference', 'is_available': False, 'description': 'Small meeting room', 'equipment': 'TV, Conference phone', 'image_url': '/static/images/default-room.png'},
         ]
         total_rooms = len(rooms_data)
         available_rooms = sum(1 for room in rooms_data if room.get('is_available', True))
@@ -765,7 +1182,7 @@ def create_booking(request):
                 purpose=purpose,
                 attendees=attendees_count,
                 additional_notes=notes,
-                status='pending'
+                status='confirmed'  # Direct confirmation - no pending approval needed
             )
             
             # Check if this is a redirect from user dashboard
@@ -780,11 +1197,11 @@ def create_booking(request):
                 duration_hours = duration.total_seconds() / 3600
                 
                 messages.success(request, 
-                    f'Booking created successfully! '
+                    f'Room booked successfully! '
                     f'Room: {room.name} ({room.room_number}) | '
                     f'Date: {booking_time} | '
                     f'Duration: {duration_hours:.1f} hours | '
-                    f'Status: Pending approval'
+                    f'Status: Confirmed'
                 )
             
             return redirect('accounts:booked')
@@ -815,6 +1232,9 @@ def setting_view(request):
     """User settings - UserPage/setting.html"""
     user_role = get_user_role(request.user)
     
+    # Refresh user from database to get latest data
+    request.user.refresh_from_db()
+    
     context = {
         'user': request.user,
         'user_role': user_role,
@@ -825,48 +1245,118 @@ def setting_view(request):
 @login_required
 @user_required
 def profile_setting_view(request):
-    """Edit user profile - UserPage/profileSetting.html"""
+    """Edit user profile - UserPage/profileSetting.html - Enhanced for Google OAuth users"""
     user_role = get_user_role(request.user)
     
+    # Check if this is a Google user
+    is_google_user = hasattr(request.user, 'socialaccount_set') and request.user.socialaccount_set.filter(provider='google').exists()
+    
+    from accounts.forms import UserUpdateForm
     if request.method == 'POST':
-        try:
-            # Update user profile
-            request.user.first_name = request.POST.get('firstName', '')
-            request.user.last_name = request.POST.get('lastName', '')
-            request.user.faculty = request.POST.get('faculty', '')
-            request.user.department = request.POST.get('department', '')
-            request.user.phone_number = request.POST.get('phoneNumber', '')
-            
-            # Handle password change
-            current_password = request.POST.get('currentPassword')
-            new_password = request.POST.get('newPassword')
-            confirm_password = request.POST.get('confirmPassword')
-            
-            if new_password and confirm_password:
-                if current_password and check_password(current_password, request.user.password):
-                    if new_password == confirm_password:
-                        request.user.set_password(new_password)
-                        update_session_auth_hash(request, request.user)
-                        messages.success(request, 'Profile and password updated successfully!')
+        # AJAX delete profile picture
+        if request.headers.get('x-requested-with') == 'XMLHttpRequest' and request.POST.get('action') == 'delete_profile_picture':
+            user = request.user
+            user.profile_picture.delete(save=False)
+            user.profile_picture = None
+            user.save()
+            return JsonResponse({
+                'success': True,
+                'message': 'Profile photo deleted.',
+                'profile_picture_url': 'https://via.placeholder.com/300x300/4a90e2/ffffff?text=Profile'
+            })
+        # AJAX profile update
+        elif request.headers.get('x-requested-with') == 'XMLHttpRequest':
+            form = UserUpdateForm(request.POST, request.FILES, instance=request.user)
+            if form.is_valid():
+                try:
+                    # Log form data before saving
+                    import logging
+                    logger = logging.getLogger(__name__)
+                    logger.info(f"Form data before save: {form.cleaned_data}")
+                    
+                    user = form.save()
+                    
+                    # Refresh user instance from database to ensure latest data
+                    user.refresh_from_db()
+                    
+                    # Log user data after saving
+                    logger.info(f"User data after save - Faculty: '{user.faculty}', Department: '{user.department}'")
+                    
+                    pic_url = user.profile_picture.url if user.profile_picture else 'https://via.placeholder.com/300x300/4a90e2/ffffff?text=Profile'
+                    
+                    # Enhanced success message for Google users
+                    if is_google_user:
+                        success_msg = 'Profile updated successfully! Your Google account is now fully customized.'
                     else:
-                        messages.error(request, 'New passwords do not match.')
-                        return render(request, 'UserPage/profileSetting.html', {'user': request.user})
-                else:
-                    messages.error(request, 'Current password is incorrect.')
-                    return render(request, 'UserPage/profileSetting.html', {'user': request.user})
-            
-            request.user.save()
-            messages.success(request, 'Profile updated successfully!')
-            return redirect('accounts:setting')
-            
-        except Exception as e:
-            messages.error(request, f'Profile update failed: {str(e)}')
+                        success_msg = 'Profile updated successfully!'
+                        
+                    return JsonResponse({
+                        'success': True,
+                        'message': success_msg,
+                        'profile_picture_url': pic_url,
+                        'debug_info': {
+                            'faculty': user.faculty,
+                            'department': user.department
+                        }
+                    })
+                except Exception as e:
+                    return JsonResponse({
+                        'success': False, 
+                        'message': f'Save failed: {str(e)}',
+                        'errors': {'__all__': [str(e)]}
+                    })
+            else:
+                # Detailed error reporting
+                error_messages = []
+                for field, errors in form.errors.items():
+                    for error in errors:
+                        if field == '__all__':
+                            error_messages.append(error)
+                        else:
+                            error_messages.append(f"{field.replace('_', ' ').title()}: {error}")
+                
+                return JsonResponse({
+                    'success': False, 
+                    'message': 'Please correct the following errors: ' + '; '.join(error_messages),
+                    'errors': form.errors.as_json()
+                })
+        # Normal POST (non-AJAX)
+        else:
+            form = UserUpdateForm(request.POST, request.FILES, instance=request.user)
+            if form.is_valid():
+                try:
+                    form.save()
+                    
+                    # Enhanced success message for Google users
+                    if is_google_user:
+                        messages.success(request, 'Profile updated successfully! Your Google account information has been customized.')
+                    else:
+                        messages.success(request, 'Profile updated successfully!')
+                    return redirect('accounts:setting')
+                except Exception as e:
+                    messages.error(request, f'Failed to save profile: {str(e)}')
+            else:
+                # Show specific validation errors
+                for field, errors in form.errors.items():
+                    for error in errors:
+                        if field == '__all__':
+                            messages.error(request, error)
+                        else:
+                            field_name = field.replace('_', ' ').title()
+                            messages.error(request, f"{field_name}: {error}")
+    else:
+        form = UserUpdateForm(instance=request.user)
+        
+        # Add helpful message for new Google users
+        if is_google_user and (not request.user.phone_number or not request.user.faculty or request.user.student_id.startswith('GOOGLE')):
+            messages.info(request, 'Complete your profile! You can add your student ID, phone number, faculty, and other details to personalize your account.')
     
     context = {
         'user': request.user,
         'user_role': user_role,
+        'form': form,
+        'is_google_user': is_google_user,
     }
-    
     return render(request, 'UserPage/profileSetting.html', context)
 
 @login_required
@@ -928,11 +1418,11 @@ def admin_dashboard_view(request):
     try:
         from booking.models import Booking, Room
         total_bookings = Booking.objects.count()
-        pending_bookings = Booking.objects.filter(status='pending').count()
+        confirmed_bookings = Booking.objects.filter(status='confirmed').count()
         total_rooms = Room.objects.count()
     except ImportError:
         total_bookings = 0
-        pending_bookings = 0
+        confirmed_bookings = 0
         total_rooms = 0
     
     context = {
@@ -942,7 +1432,7 @@ def admin_dashboard_view(request):
         'admin_count': admin_count,
         'user_count': user_count,
         'total_bookings': total_bookings,
-        'pending_bookings': pending_bookings,
+        'confirmed_bookings': confirmed_bookings,
         'total_rooms': total_rooms,
     }
     
@@ -969,22 +1459,25 @@ def manage_rooms_view(request):
                 capacity = request.POST.get('capacity')
                 description = request.POST.get('description', '')
                 equipment = request.POST.get('equipment', '')
+                room_image = request.FILES.get('room_image')
                 
                 if room_name and room_number and room_type and capacity:
-                    # Check if room number already exists
-                    if Room.objects.filter(room_number=room_number).exists():
-                        messages.error(request, f'Room number "{room_number}" already exists.')
-                    else:
-                        Room.objects.create(
-                            name=room_name,
-                            room_number=room_number,
-                            room_type=room_type,
-                            capacity=int(capacity),
-                            description=description,
-                            equipment=equipment,
-                            is_available=True
-                        )
-                        messages.success(request, f'Room "{room_name}" added successfully!')
+                    # Room number duplicates are now allowed
+                    room_data = {
+                        'name': room_name,
+                        'room_number': room_number,
+                        'room_type': room_type,
+                        'capacity': int(capacity),
+                        'description': description,
+                        'equipment': equipment,
+                        'is_available': True
+                    }
+                    
+                    if room_image:
+                        room_data['image'] = room_image
+                        
+                    Room.objects.create(**room_data)
+                    messages.success(request, f'Room "{room_name}" added successfully!')
                 else:
                     messages.error(request, 'Please fill in all required fields.')
                 
@@ -997,6 +1490,7 @@ def manage_rooms_view(request):
                 capacity = request.POST.get('capacity')
                 description = request.POST.get('description', '')
                 equipment = request.POST.get('equipment', '')
+                room_image = request.FILES.get('room_image')
                 
                 if room_id and room_name and room_number and room_type and capacity:
                     try:
@@ -1012,6 +1506,11 @@ def manage_rooms_view(request):
                             room.capacity = int(capacity)
                             room.description = description
                             room.equipment = equipment
+                            
+                            # Update image if provided
+                            if room_image:
+                                room.image = room_image
+                                
                             room.save()
                             messages.success(request, f'Room "{room_name}" updated successfully!')
                     except Room.DoesNotExist:
@@ -1123,6 +1622,217 @@ def manage_rooms_view(request):
     
     return render(request, 'AdminPage/admin_room_management.html', context)
 
+
+@login_required
+@admin_required
+def admin_room_management_view(request):
+    """Admin room management with modal forms - AdminPage/admin_room_management.html"""
+    user_role = get_user_role(request.user)
+    from django.contrib import messages
+    from django.db.models import Q
+    from django.utils import timezone
+
+    # Handle room management via AJAX/Modal POST requests
+    if request.method == 'POST':
+        try:
+            from booking.models import Room
+            
+            action = request.POST.get('action')
+            
+            if action == 'add_room':
+                # Add room logic
+                room_name = request.POST.get('room_name')
+                room_number = request.POST.get('room_number')
+                room_type = request.POST.get('room_type')
+                capacity = request.POST.get('capacity')
+                description = request.POST.get('description', '')
+                equipment = request.POST.get('equipment', '')
+                room_image = request.FILES.get('room_image')
+                
+                if room_name and room_number and room_type and capacity:
+                    # Check if room number already exists
+                    if Room.objects.filter(room_number=room_number).exists():
+                        messages.error(request, f'Room number "{room_number}" already exists.')
+                    else:
+                        room_data = {
+                            'name': room_name,
+                            'room_number': room_number,
+                            'room_type': room_type,
+                            'capacity': int(capacity),
+                            'description': description,
+                            'equipment': equipment,
+                            'is_available': True
+                        }
+                        
+                        if room_image:
+                            room_data['image'] = room_image
+                            
+                        Room.objects.create(**room_data)
+                        messages.success(request, f'Room "{room_name}" added successfully!')
+                else:
+                    messages.error(request, 'Please fill in all required fields.')
+                
+            elif action == 'edit_room':
+                # Edit room logic
+                room_id = request.POST.get('room_id')
+                room_name = request.POST.get('room_name')
+                room_number = request.POST.get('room_number')
+                room_type = request.POST.get('room_type')
+                capacity = request.POST.get('capacity')
+                description = request.POST.get('description', '')
+                equipment = request.POST.get('equipment', '')
+                room_image = request.FILES.get('room_image')
+                
+                if room_id and room_name and room_number and room_type and capacity:
+                    try:
+                        room = Room.objects.get(id=room_id)
+                        
+                        # Check if room number already exists (excluding current room)
+                        if Room.objects.filter(room_number=room_number).exclude(id=room_id).exists():
+                            messages.error(request, f'Room number "{room_number}" already exists.')
+                        else:
+                            room.name = room_name
+                            room.room_number = room_number
+                            room.room_type = room_type
+                            room.capacity = int(capacity)
+                            room.description = description
+                            room.equipment = equipment
+                            
+                            # Update image if provided
+                            if room_image:
+                                room.image = room_image
+                                
+                            room.save()
+                            messages.success(request, f'Room "{room_name}" updated successfully!')
+                    except Room.DoesNotExist:
+                        messages.error(request, 'Room not found.')
+                    except ValueError:
+                        messages.error(request, 'Invalid capacity value. Please enter a number.')
+                else:
+                    messages.error(request, 'Please fill in all required fields.')
+                    
+        except ValueError as e:
+            messages.error(request, f'Invalid input: {str(e)}')
+        except Exception as e:
+            messages.error(request, f'Room management failed: {str(e)}')
+    
+    # Get rooms data
+    try:
+        from booking.models import Room
+        rooms = Room.objects.all().order_by('room_number')
+        
+        # Get room types for the form
+        room_types = Room.ROOM_TYPES
+        
+        # Get room statistics
+        total_rooms = rooms.count()
+        available_rooms = rooms.filter(is_available=True).count()
+        unavailable_rooms = rooms.filter(is_available=False).count()
+        
+        # Add search functionality
+        search_query = request.GET.get('search', '')
+        if search_query:
+            rooms = rooms.filter(
+                Q(name__icontains=search_query) |
+                Q(room_number__icontains=search_query) |
+                Q(description__icontains=search_query)
+            )
+        
+        # Filter by room type
+        room_type_filter = request.GET.get('room_type', '')
+        if room_type_filter:
+            rooms = rooms.filter(room_type=room_type_filter)
+        
+        # Filter by availability
+        availability_filter = request.GET.get('availability', '')
+        if availability_filter:
+            rooms = rooms.filter(is_available=(availability_filter == 'true'))
+        
+    except ImportError:
+        rooms = []
+        room_types = [
+            ('classroom', 'Classroom'),
+            ('lab', 'Laboratory'),
+            ('conference', 'Conference Room'),
+            ('auditorium', 'Auditorium'),
+            ('library', 'Library Room'),
+            ('study', 'Study Room'),
+            ('other', 'Other'),
+        ]
+        total_rooms = 0
+        available_rooms = 0
+        unavailable_rooms = 0
+    
+    context = {
+        'user': request.user,
+        'user_role': user_role,
+        'rooms': rooms,
+        'room_types': room_types,
+        'total_rooms': total_rooms,
+        'available_rooms': available_rooms,
+        'unavailable_rooms': unavailable_rooms,
+        'search_query': request.GET.get('search', ''),
+        'selected_room_type': request.GET.get('room_type', ''),
+        'selected_availability': request.GET.get('availability', ''),
+    }
+    
+    return render(request, 'AdminPage/admin_room_management.html', context)
+
+
+@login_required
+@admin_required
+def add_room_view(request):
+    """Admin add room - AdminPage/addRoom.html"""
+    user_role = get_user_role(request.user)
+    from booking.models import Room
+    room_types = Room.ROOM_TYPES if hasattr(Room, 'ROOM_TYPES') else [
+        ('classroom', 'Classroom'),
+        ('lab', 'Laboratory'),
+        ('conference', 'Conference Room'),
+        ('auditorium', 'Auditorium'),
+        ('library', 'Library Room'),
+        ('study', 'Study Room'),
+        ('other', 'Other'),
+    ]
+    from django.contrib import messages
+    if request.method == 'POST':
+        name = request.POST.get('room_name')
+        room_number = request.POST.get('room_number')
+        room_type = request.POST.get('room_type')
+        capacity = request.POST.get('capacity')
+        description = request.POST.get('description', '')
+        equipment = request.POST.get('equipment', '')
+        image = request.FILES.get('image')
+
+        if not (name and room_number and room_type and capacity):
+            messages.error(request, 'Please fill in all required fields.')
+        else:
+            try:
+                capacity_int = int(capacity)
+                room = Room(
+                    name=name,
+                    room_number=room_number,
+                    room_type=room_type,
+                    capacity=capacity_int,
+                    description=description,
+                    equipment=equipment,
+                )
+                if image:
+                    room.image = image
+                room.save()
+                messages.success(request, f'Room "{name}" added successfully!')
+                return redirect('accounts:manage_rooms')
+            except Exception as e:
+                messages.error(request, f'Error adding room: {str(e)}')
+
+    context = {
+        'user': request.user,
+        'user_role': user_role,
+        'room_types': room_types,
+        'action': 'add'
+    }
+    return render(request, 'AdminPage/admin_room_form.html', context)
+
 @login_required
 @admin_required
 def all_bookings_view(request):
@@ -1172,29 +1882,144 @@ def all_bookings_view(request):
         except Exception as e:
             messages.error(request, f'Booking action failed: {str(e)}')
     
-    # Get all bookings
+    # Get all bookings with filtering
     try:
         from booking.models import Booking
+        from django.utils import timezone
+        from datetime import datetime, timedelta
+        import openpyxl
+        from openpyxl.utils import get_column_letter
+        from django.http import HttpResponse
+
         bookings = Booking.objects.all().order_by('-start_time')
-        
+
+        # Filtering by category
+        category = request.GET.get('category', 'all')
+        date_str = request.GET.get('date', '')
+        today = timezone.localdate() if hasattr(timezone, 'localdate') else timezone.now().date()
+
+        if category == 'today':
+            bookings = bookings.filter(start_time__date=today)
+        elif category == 'month':
+            # Filter by the current month using a timezone-aware datetime range
+            import calendar
+            from datetime import time, datetime
+            from django.utils import timezone
+            first_day = today.replace(day=1)
+            last_day = today.replace(day=calendar.monthrange(today.year, today.month)[1])
+            start_dt = timezone.make_aware(datetime.combine(first_day, time.min))
+            end_dt = timezone.make_aware(datetime.combine(last_day, time.max))
+            print(f"[DEBUG] Filtering for month range: {start_dt} to {end_dt} (timezone-aware)")
+            filtered = bookings.filter(start_time__gte=start_dt, start_time__lte=end_dt)
+            print(f"[DEBUG] All bookings start_time (with year/month, tzinfo, compare to today):")
+            for b in bookings:
+                print(f"  - {b.start_time} (year={b.start_time.year}, month={b.start_time.month}, tzinfo={b.start_time.tzinfo}) | matches? year: {b.start_time.year == today.year}, month: {b.start_time.month == today.month}")
+            print(f"[DEBUG] Filtered bookings:")
+            for b in filtered:
+                print(f"  - {b.start_time} (year={b.start_time.year}, month={b.start_time.month}, tzinfo={b.start_time.tzinfo})")
+            print(f"[DEBUG] Bookings count before filter: {bookings.count()}")
+            print(f"[DEBUG] Bookings count after filter: {filtered.count()}")
+            if not list(filtered):
+                print("[DEBUG] No bookings matched for this month filter!")
+            bookings = filtered
+        elif category == 'year':
+            bookings = bookings.filter(start_time__year=today.year)
+        elif category == 'custom' and date_str:
+            # Support both 'YYYY-MM-DD' and 'M/D/YYYY' formats
+            from datetime import datetime
+            import logging
+            custom_date = None
+            try:
+                custom_date = datetime.strptime(date_str, '%Y-%m-%d').date()
+            except ValueError:
+                try:
+                    custom_date = datetime.strptime(date_str, '%m/%d/%Y').date()
+                except ValueError:
+                    pass
+            if custom_date:
+                from django.utils import timezone
+                import datetime as dt
+                # Get the start and end of the custom date in the local timezone
+                start_dt = timezone.make_aware(dt.datetime.combine(custom_date, dt.time.min))
+                end_dt = timezone.make_aware(dt.datetime.combine(custom_date, dt.time.max))
+                filtered = bookings.filter(start_time__gte=start_dt, start_time__lte=end_dt)
+                # Debug: print all booking start_times and the custom_date
+                print(f"[DEBUG] Filtering for custom_date: {custom_date}")
+                print(f"[DEBUG] Range: {start_dt} to {end_dt}")
+                print(f"[DEBUG] All bookings start_time:")
+                for b in bookings:
+                    print(f"  - {b.start_time}")
+                print(f"[DEBUG] Filtered bookings:")
+                for b in filtered:
+                    print(f"  - {b.start_time}")
+                bookings = filtered
+        # else: 'all' - no filter
+
+        # Filtering by status
+        status = request.GET.get('status', '')
+        if status:
+            bookings = bookings.filter(status=status)
+
+        # Handle Excel export
+        if request.GET.get('export') == 'excel':
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = 'Bookings'
+            # Header row
+            headers = [
+                'ID', 'User', 'Email', 'Room', 'Room Number', 'Start Time', 'End Time', 'Status', 'Purpose', 'Attendees', 'Created At'
+            ]
+            ws.append(headers)
+            for booking in bookings:
+                ws.append([
+                    booking.id,
+                    getattr(booking.user, 'get_full_name', lambda: None)() or booking.user.email,
+                    booking.user.email,
+                    booking.room.name,
+                    booking.room.room_number,
+                    booking.start_time.strftime('%Y-%m-%d %H:%M'),
+                    booking.end_time.strftime('%Y-%m-%d %H:%M'),
+                    booking.status,
+                    getattr(booking, 'purpose', ''),
+                    getattr(booking, 'attendees', ''),
+                    booking.created_at.strftime('%Y-%m-%d %H:%M') if hasattr(booking, 'created_at') else ''
+                ])
+            # Auto-size columns
+            for col in ws.columns:
+                max_length = 0
+                col_letter = get_column_letter(col[0].column)
+                for cell in col:
+                    try:
+                        if len(str(cell.value)) > max_length:
+                            max_length = len(str(cell.value))
+                    except:
+                        pass
+                ws.column_dimensions[col_letter].width = max_length + 2
+            response = HttpResponse(content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+            response['Content-Disposition'] = 'attachment; filename=bookings_export.xlsx'
+            wb.save(response)
+            return response
+
         # Calculate statistics
         total_bookings = bookings.count()
-        pending_bookings = bookings.filter(status='pending').count()
+        # Active bookings are upcoming confirmed bookings
+        now = timezone.now()
+        active_bookings = bookings.filter(status='confirmed', start_time__gte=now).count()
         confirmed_bookings = bookings.filter(status='confirmed').count()
         cancelled_bookings = bookings.filter(status='cancelled').count()
-        
+
         # Get rooms for filtering
         rooms = []
         if bookings.exists():
             rooms = bookings.values_list('room', flat=True).distinct()
             from booking.models import Room
             rooms = Room.objects.filter(id__in=rooms)
-        
+
     except ImportError:
         bookings = []
         rooms = []
         total_bookings = 0
-        pending_bookings = 0
+        active_bookings = 0
         confirmed_bookings = 0
         cancelled_bookings = 0
 
@@ -1204,11 +2029,11 @@ def all_bookings_view(request):
         'bookings': bookings,
         'rooms': rooms,
         'total_bookings': total_bookings,
-        'pending_bookings': pending_bookings,
+        'active_bookings': active_bookings,
         'confirmed_bookings': confirmed_bookings,
         'cancelled_bookings': cancelled_bookings,
+        'today': today,  # For debug/info in template
     }
-    
     return render(request, 'AdminPage/allBookings.html', context)
 
 @login_required
@@ -1217,53 +2042,80 @@ def admin_setting_view(request):
     """Admin settings - AdminPage/setting.html"""
     from django.contrib.auth.forms import PasswordChangeForm
     from django.contrib.auth import update_session_auth_hash
+    import json
 
     user_role = get_user_role(request.user)
-
-    # Handle profile update and password change
+    form = None
+    password_form = None
+    
     if request.method == 'POST':
-        if request.headers.get('x-requested-with') == 'XMLHttpRequest':
-            action = request.POST.get('action')
-            if action == 'update_profile':
-                request.user.first_name = request.POST.get('first_name', request.user.first_name)
-                request.user.last_name = request.POST.get('last_name', request.user.last_name)
-                request.user.faculty = request.POST.get('faculty', getattr(request.user, 'faculty', ''))
-                request.user.department = request.POST.get('department', getattr(request.user, 'department', ''))
-                request.user.phone_number = request.POST.get('phone_number', getattr(request.user, 'phone_number', ''))
-                try:
-                    request.user.save()
-                    return JsonResponse({'success': True, 'message': 'Profile updated successfully!'})
-                except Exception as e:
-                    return JsonResponse({'success': False, 'message': f'Profile update failed: {str(e)}'})
-
-            elif action == 'change_password':
-                password_form = PasswordChangeForm(request.user, request.POST)
-                if password_form.is_valid():
-                    user = password_form.save()
-                    update_session_auth_hash(request, user)
-                    return JsonResponse({'success': True, 'message': 'Password updated successfully!'})
-                else:
-                    errors = password_form.errors.as_json()
-                    return JsonResponse({'success': False, 'message': 'Password change failed. Please check your input.', 'errors': errors})
-            else:
-                return JsonResponse({'success': False, 'message': 'Invalid action.'})
+        try:
+            if request.headers.get('x-requested-with') == 'XMLHttpRequest':
+                data = json.loads(request.body)
+                user = request.user
+                
+                # Update user fields
+                if 'first_name' in data:
+                    user.first_name = data['first_name']
+                if 'last_name' in data:
+                    user.last_name = data['last_name']
+                if 'faculty' in data and hasattr(user, 'faculty'):
+                    user.faculty = data['faculty']
+                if 'department' in data and hasattr(user, 'department'):
+                    user.department = data['department']
+                if 'phone_number' in data and hasattr(user, 'phone_number'):
+                    user.phone_number = data['phone_number']
+                
+                # Save the user
+                user.save()
+                
+                # Return success response with updated data
+                response_data = {
+                    'success': True,
+                    'message': 'Profile updated successfully!',
+                    'debug_info': {
+                        'first_name': user.first_name,
+                        'last_name': user.last_name,
+                        'email': user.email,
+                        'faculty': user.faculty if hasattr(user, 'faculty') else '',
+                        'department': user.department if hasattr(user, 'department') else '',
+                        'phone_number': user.phone_number if hasattr(user, 'phone_number') else ''
+                    }
+                }
+                return JsonResponse(response_data)
+            
+        except json.JSONDecodeError:
+            return JsonResponse({
+                'success': False,
+                'message': 'Invalid data format'
+            }, status=400)
+        except Exception as e:
+            return JsonResponse({
+                'success': False,
+                'message': f'Update failed: {str(e)}'
+            }, status=500)
         else:
-            # Fallback for non-AJAX POST (not used by new template)
-            request.user.first_name = request.POST.get('first_name', request.user.first_name)
-            request.user.last_name = request.POST.get('last_name', request.user.last_name)
-            request.user.faculty = request.POST.get('faculty', getattr(request.user, 'faculty', ''))
-            request.user.department = request.POST.get('department', getattr(request.user, 'department', ''))
-            request.user.phone_number = request.POST.get('phone_number', getattr(request.user, 'phone_number', ''))
-            request.user.save()
-            messages.success(request, 'Profile updated successfully!')
-            return redirect('accounts:admin_setting')
+            # Handle regular form submission
+            if form.is_valid():
+                try:
+                    form.save()
+                    messages.success(request, 'Profile updated successfully!')
+                    return redirect('accounts:admin_setting')
+                except Exception as e:
+                    messages.error(request, f'Profile update failed: {str(e)}')
+            else:
+                for field, errors in form.errors.items():
+                    for error in errors:
+                        if field == '__all__':
+                            messages.error(request, error)
+                        else:
+                            field_name = field.replace('_', ' ').title()
+                            messages.error(request, f"{field_name}: {error}")
 
-    # GET request: show forms
-    password_form = PasswordChangeForm(request.user)
+    # GET request: show context
     context = {
         'user': request.user,
         'user_role': user_role,
-        'password_form': password_form,
     }
     return render(request, 'AdminPage/setting.html', context)
 
@@ -1273,43 +2125,79 @@ def admin_profile_setting_view(request):
     """Admin profile - AdminPage/profileSetting.html"""
     user_role = get_user_role(request.user)
     
+    from accounts.forms import UserUpdateForm
+    
     if request.method == 'POST':
-        try:
-            # Update admin profile
-            request.user.first_name = request.POST.get('firstName', '')
-            request.user.last_name = request.POST.get('lastName', '')
-            request.user.faculty = request.POST.get('faculty', '')
-            request.user.department = request.POST.get('department', '')
-            request.user.phone_number = request.POST.get('phoneNumber', '')
-            
-            # Handle password change
-            current_password = request.POST.get('currentPassword')
-            new_password = request.POST.get('newPassword')
-            confirm_password = request.POST.get('confirmPassword')
-            
-            if new_password and confirm_password:
-                if current_password and check_password(current_password, request.user.password):
-                    if new_password == confirm_password:
-                        request.user.set_password(new_password)
-                        update_session_auth_hash(request, request.user)
-                        messages.success(request, 'Profile and password updated successfully!')
-                    else:
-                        messages.error(request, 'New passwords do not match.')
-                        return render(request, 'AdminPage/profileSetting.html', {'user': request.user})
-                else:
-                    messages.error(request, 'Current password is incorrect.')
-                    return render(request, 'AdminPage/profileSetting.html', {'user': request.user})
-            
-            request.user.save()
-            messages.success(request, 'Profile updated successfully!')
-            return redirect('accounts:admin_profile_setting')
-            
-        except Exception as e:
-            messages.error(request, f'Profile update failed: {str(e)}')
+        # AJAX request
+        if request.headers.get('x-requested-with') == 'XMLHttpRequest':
+            form = UserUpdateForm(request.POST, request.FILES, instance=request.user)
+            if form.is_valid():
+                try:
+                    # Log form data for debugging
+                    import logging
+                    logger = logging.getLogger(__name__)
+                    logger.info(f"Admin form data before save: {form.cleaned_data}")
+                    
+                    user = form.save()
+                    
+                    # Log user data after saving
+                    logger.info(f"Admin user data after save - Faculty: '{user.faculty}', Department: '{user.department}'")
+                    
+                    return JsonResponse({
+                        'success': True,
+                        'message': 'Admin profile updated successfully!',
+                        'debug_info': {
+                            'faculty': user.faculty,
+                            'department': user.department
+                        }
+                    })
+                except Exception as e:
+                    return JsonResponse({
+                        'success': False, 
+                        'message': f'Save failed: {str(e)}',
+                        'errors': {'__all__': [str(e)]}
+                    })
+            else:
+                # Detailed error reporting
+                error_messages = []
+                for field, errors in form.errors.items():
+                    for error in errors:
+                        if field == '__all__':
+                            error_messages.append(error)
+                        else:
+                            error_messages.append(f"{field.replace('_', ' ').title()}: {error}")
+                
+                return JsonResponse({
+                    'success': False, 
+                    'message': 'Please correct the following errors: ' + '; '.join(error_messages),
+                    'errors': form.errors.as_json()
+                })
+        # Regular form submission
+        else:
+            form = UserUpdateForm(request.POST, request.FILES, instance=request.user)
+            if form.is_valid():
+                try:
+                    user = form.save()
+                    messages.success(request, 'Admin profile updated successfully!')
+                    return redirect('accounts:admin_profile_setting')
+                except Exception as e:
+                    messages.error(request, f'Profile update failed: {str(e)}')
+            else:
+                # Show specific validation errors
+                for field, errors in form.errors.items():
+                    for error in errors:
+                        if field == '__all__':
+                            messages.error(request, error)
+                        else:
+                            field_name = field.replace('_', ' ').title()
+                            messages.error(request, f"{field_name}: {error}")
+    else:
+        form = UserUpdateForm(instance=request.user)
     
     context = {
         'user': request.user,
         'user_role': user_role,
+        'form': form,
     }
     
     return render(request, 'AdminPage/profileSetting.html', context)
@@ -1609,15 +2497,17 @@ def admin_edit_room_view(request, room_id):
             capacity = request.POST.get('capacity', '')
             description = request.POST.get('description', '').strip()
             equipment = request.POST.get('equipment', '').strip()
+            room_image = request.FILES.get('room_image')  # Handle image upload
             
             # Validation
             if not all([room_name, room_number, room_type, capacity]):
                 messages.error(request, 'Please fill in all required fields.')
-                return render(request, 'AdminPage/editRoom.html', {
+                return render(request, 'AdminPage/admin_room_form.html', {
                     'user': request.user,
                     'user_role': user_role,
                     'room': room,
                     'room_types': Room.ROOM_TYPES,
+                    'action': 'edit'
                 })
             
             try:
@@ -1633,21 +2523,12 @@ def admin_edit_room_view(request, room_id):
                     })
             except ValueError:
                 messages.error(request, 'Capacity must be a valid number.')
-                return render(request, 'AdminPage/editRoom.html', {
+                return render(request, 'AdminPage/admin_room_form.html', {
                     'user': request.user,
                     'user_role': user_role,
                     'room': room,
                     'room_types': Room.ROOM_TYPES,
-                })
-            
-            # Check if room number already exists (excluding current room)
-            if Room.objects.filter(room_number=room_number).exclude(id=room_id).exists():
-                messages.error(request, f'Room number "{room_number}" already exists.')
-                return render(request, 'AdminPage/editRoom.html', {
-                    'user': request.user,
-                    'user_role': user_role,
-                    'room': room,
-                    'room_types': Room.ROOM_TYPES,
+                    'action': 'edit'
                 })
             
             # Update room
@@ -1657,6 +2538,11 @@ def admin_edit_room_view(request, room_id):
             room.capacity = capacity
             room.description = description
             room.equipment = equipment
+            
+            # Update image if provided
+            if room_image:
+                room.image = room_image
+                
             room.save()
             
             messages.success(request, f'Room "{room_name}" ({room_number}) updated successfully!')
@@ -2240,16 +3126,33 @@ def update_notifications_view(request):
         return redirect('accounts:setting')
 
 @login_required
+@login_required
 def booking_detail_view(request, booking_id):
     """View booking details"""
     try:
         from booking.models import Booking
+        from datetime import timedelta
+        
         booking = Booking.objects.get(id=booking_id, user=request.user)
+        
+        # Calculate cancellation availability
+        current_time = timezone.now()
+        time_until_booking = booking.start_time - current_time
+        minimum_notice = timedelta(hours=24)
+        
+        can_cancel = (
+            booking.status in ['pending', 'confirmed'] and 
+            time_until_booking >= minimum_notice
+        )
         
         context = {
             'booking': booking,
             'user': request.user,
             'user_role': get_user_role(request.user),
+            'can_cancel': can_cancel,
+            'current_time': current_time,
+            'time_until_booking': time_until_booking,
+            'hours_until_booking': time_until_booking.total_seconds() / 3600,
         }
         
         return render(request, 'UserPage/booking-detail.html', context)
@@ -2257,8 +3160,11 @@ def booking_detail_view(request, booking_id):
     except ImportError:
         messages.error(request, 'Booking system not available.')
         return redirect('accounts:booked')
-    except:
+    except Booking.DoesNotExist:
         messages.error(request, 'Booking not found.')
+        return redirect('accounts:booked')
+    except Exception as e:
+        messages.error(request, f'Error viewing booking details: {str(e)}')
         return redirect('accounts:booked')
 
 # @login_required
@@ -2524,28 +3430,21 @@ def get_buildings_ajax(request):
 @login_required
 @user_required
 def cancel_booking_view(request, booking_id):
-    """Cancel a booking"""
+    """Cancel a booking - with 24-hour advance notice rule"""
     user_role = get_user_role(request.user)
     
     try:
         from booking.models import Booking
+        from datetime import timedelta
+        
         booking = Booking.objects.get(id=booking_id, user=request.user)
         
         if request.method == 'POST':
-            # Check if booking can be cancelled
-            if booking.status in ['pending', 'confirmed'] and booking.start_time > timezone.now():
-                booking.status = 'cancelled'
-                booking.save()
-                
-                messages.success(request, f'Booking for {booking.room.name} on {booking.start_time.strftime("%Y-%m-%d at %H:%M")} has been cancelled.')
-                
-                if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
-                    return JsonResponse({
-                        'success': True,
-                        'message': f'Booking for {booking.room.name} has been cancelled.'
-                    })
-            else:
-                error_msg = 'This booking cannot be cancelled.'
+            current_time = timezone.now()
+            
+            # Check if booking status allows cancellation
+            if booking.status not in ['pending', 'confirmed']:
+                error_msg = f'Cannot cancel booking with status: {booking.status}'
                 messages.error(request, error_msg)
                 
                 if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
@@ -2553,15 +3452,70 @@ def cancel_booking_view(request, booking_id):
                         'success': False,
                         'message': error_msg
                     })
+                return redirect('accounts:booked')
+            
+            # Check 24-hour advance notice rule
+            time_until_booking = booking.start_time - current_time
+            minimum_notice = timedelta(hours=24)
+            
+            if time_until_booking < minimum_notice:
+                hours_left = time_until_booking.total_seconds() / 3600
+                if hours_left <= 0:
+                    error_msg = 'Cannot cancel booking that has already started or passed.'
+                else:
+                    error_msg = f'Cannot cancel booking. Must cancel at least 24 hours in advance. Only {hours_left:.1f} hours remaining.'
+                
+                messages.error(request, error_msg)
+                
+                if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                    return JsonResponse({
+                        'success': False,
+                        'message': error_msg
+                    })
+                return redirect('accounts:booked')
+            
+            # All checks passed - cancel the booking
+            booking.status = 'cancelled'
+            booking.save()
+            
+            # Try to delete Google Calendar event if it exists
+            try:
+                from booking.google_calendar import GoogleCalendarIntegration
+                calendar_integration = GoogleCalendarIntegration()
+                if hasattr(booking, 'calendar_event_id') and booking.calendar_event_id:
+                    calendar_integration.delete_event(request.user, booking.calendar_event_id)
+            except Exception as e:
+                print(f"Error deleting calendar event: {e}")
+            
+            success_msg = f'Booking for {booking.room.name} on {booking.start_time.strftime("%Y-%m-%d at %H:%M")} has been cancelled.'
+            messages.success(request, success_msg)
+            
+            if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                return JsonResponse({
+                    'success': True,
+                    'message': f'Booking for {booking.room.name} has been cancelled.'
+                })
             
             return redirect('accounts:booked')
         
         # GET request - show confirmation page
+        current_time = timezone.now()
+        time_until_booking = booking.start_time - current_time
+        minimum_notice = timedelta(hours=24)
+        
+        can_cancel = (
+            booking.status in ['pending', 'confirmed'] and 
+            time_until_booking >= minimum_notice
+        )
+        
         context = {
             'user': request.user,
             'user_role': user_role,
             'booking': booking,
-            'can_cancel': booking.status in ['pending', 'confirmed'] and booking.start_time > timezone.now(),
+            'can_cancel': can_cancel,
+            'current_time': current_time,
+            'time_until_booking': time_until_booking,
+            'hours_until_booking': time_until_booking.total_seconds() / 3600,
         }
         
         return render(request, 'UserPage/cancelBooking.html', context)
@@ -2571,6 +3525,9 @@ def cancel_booking_view(request, booking_id):
         return redirect('accounts:booked')
     except ImportError:
         messages.error(request, 'Booking system not available.')
+        return redirect('accounts:booked')
+    except Exception as e:
+        messages.error(request, f'Error processing cancellation: {str(e)}')
         return redirect('accounts:booked')
     except Exception as e:
         messages.error(request, f'Error cancelling booking: {str(e)}')

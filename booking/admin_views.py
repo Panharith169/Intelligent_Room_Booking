@@ -142,8 +142,8 @@ def admin_room_create(request):
     
     return render(request, 'AdminPage/room_form.html', {
         'form': form,
-        'title': 'Create New Room',
-        'action': 'Create'
+        'title': 'Add New Room',
+        'action': 'add'
     })
 
 @login_required
@@ -166,8 +166,8 @@ def admin_room_edit(request, room_id):
     return render(request, 'AdminPage/room_form.html', {
         'form': form,
         'room': room,
-        'title': f'Edit Room - {room.name}',
-        'action': 'Update'
+        'title': f'Update Room - {room.name}',
+        'action': 'edit'
     })
 
 @login_required
@@ -432,7 +432,9 @@ def admin_announcement_create(request):
     if request.method == 'POST':
         form = AnnouncementForm(request.POST)
         if form.is_valid():
-            announcement = form.save()
+            announcement = form.save(commit=False)
+            announcement.created_by = request.user
+            announcement.save()
             messages.success(request, f'Announcement "{announcement.title}" created successfully!')
             return redirect('booking:admin_announcements')
         else:

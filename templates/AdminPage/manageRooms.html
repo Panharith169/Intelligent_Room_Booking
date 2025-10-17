@@ -47,6 +47,7 @@
                             <tr>
                                 <th>Room Number</th>
                                 <th>Name</th>
+                                <th>Image</th>
                                 <th>Type</th>
                                 <th>Capacity</th>
                                 <th>Status</th>
@@ -58,6 +59,15 @@
                                 <tr>
                                     <td>{{ room.room_number }}</td>
                                     <td>{{ room.name }}</td>
+                                    <td>
+                                        {% if room.image %}
+                                            <img src="{{ room.image.url }}" alt="{{ room.name }}" 
+                                                 class="room-thumbnail" 
+                                                 style="width: 50px; height: 50px; object-fit: cover; border-radius: 4px;">
+                                        {% else %}
+                                            <span class="text-muted">No image</span>
+                                        {% endif %}
+                                    </td>
                                     <td>{{ room.room_type|capfirst }}</td>
                                     <td>{{ room.capacity }}</td>
                                     <td>
@@ -73,9 +83,12 @@
                                     </td>
                                     <td>
                                         <div class="btn-group btn-group-sm">
-                                            <a href="{% url 'accounts:admin_edit_room' room.id %}" class="btn btn-warning btn-sm" title="Edit Room">
+                                            <a href="{% url 'accounts:admin_edit_room' room.id %}" class="btn btn-warning btn-sm" title="Edit Room (Full Form)">
                                                 <i class="fas fa-edit"></i>
                                             </a>
+                                            <button type="button" class="btn btn-secondary btn-sm" title="Quick Edit (Modal)" onclick="editRoom({{ room.id }}, '{{ room.name|escapejs }}', '{{ room.room_number|escapejs }}', {{ room.capacity }}, '{{ room.room_type|escapejs }}', '{{ room.description|escapejs }}', '{{ room.equipment|escapejs }}', '{% if room.image %}{{ room.image.url }}{% endif %}')">
+                                                <i class="fas fa-pencil-alt"></i>
+                                            </button>
                                             <a href="{% url 'accounts:admin_delete_room' room.id %}" class="btn btn-danger btn-sm" title="Delete Room" onclick="return confirm('Are you sure you want to delete this room?')">
                                                 <i class="fas fa-trash"></i>
                                             </a>
@@ -94,7 +107,7 @@
                                 </tr>
                             {% empty %}
                                 <tr>
-                                    <td colspan="6" class="text-center">No rooms found. Add your first room!</td>
+                                    <td colspan="7" class="text-center">No rooms found. Add your first room!</td>
                                 </tr>
                             {% endfor %}
                         </tbody>
@@ -112,7 +125,7 @@
                     <h5 class="modal-title">Add New Room</h5>
                     <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                 </div>
-                <form method="post">
+                <form method="post" enctype="multipart/form-data">
                     {% csrf_token %}
                     <input type="hidden" name="action" value="add_room">
                     <div class="modal-body">
@@ -149,6 +162,17 @@
                             <label for="equipment" class="form-label">Equipment</label>
                             <textarea class="form-control" id="equipment" name="equipment" rows="2" placeholder="e.g., Projector, Whiteboard, Computers"></textarea>
                         </div>
+                        <div class="mb-3">
+                            <label for="room_image" class="form-label">Room Image</label>
+                            <input type="file" class="form-control" id="room_image" name="room_image" accept="image/*" onchange="previewModalImage(this, 'addImagePreview')">
+                            <div class="form-text">Upload a clear image of the room (JPEG, PNG, GIF formats)</div>
+                            <div class="mt-2" id="addImagePreview" style="display: none;">
+                                <img id="addPreviewImg" src="#" alt="Room Image Preview" style="max-width: 100%; max-height: 150px; border-radius: 8px;">
+                                <button type="button" class="btn btn-sm btn-outline-danger mt-2" onclick="removeModalImagePreview('room_image', 'addImagePreview')">
+                                    <i class="fas fa-times"></i> Remove
+                                </button>
+                            </div>
+                        </div>
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
@@ -167,7 +191,7 @@
                     <h5 class="modal-title">Edit Room</h5>
                     <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                 </div>
-                <form method="post">
+                <form method="post" enctype="multipart/form-data">
                     {% csrf_token %}
                     <input type="hidden" name="action" value="edit_room">
                     <input type="hidden" name="room_id" id="edit_room_id">
@@ -196,6 +220,34 @@
                         <div class="mb-3">
                             <label for="edit_capacity" class="form-label">Capacity</label>
                             <input type="number" class="form-control" id="edit_capacity" name="capacity" min="1" required>
+                        </div>
+                        <div class="mb-3">
+                            <label for="edit_description" class="form-label">Description</label>
+                            <textarea class="form-control" id="edit_description" name="description" rows="3"></textarea>
+                        </div>
+                        <div class="mb-3">
+                            <label for="edit_equipment" class="form-label">Equipment</label>
+                            <textarea class="form-control" id="edit_equipment" name="equipment" rows="2" placeholder="e.g., Projector, Whiteboard, Computers"></textarea>
+                        </div>
+                        <div class="mb-3">
+                            <label for="edit_room_image" class="form-label">Room Image</label>
+                            <input type="file" class="form-control" id="edit_room_image" name="room_image" accept="image/*" onchange="previewModalImage(this, 'editImagePreview')">
+                            <div class="form-text">Upload a new image to replace the current one (optional)</div>
+                            <div class="mt-2" id="editCurrentImage" style="display: none;">
+                                <label class="form-label text-muted">Current Image:</label>
+                                <div>
+                                    <img id="editCurrentImg" src="#" alt="Current Room Image" style="max-width: 100%; max-height: 150px; border-radius: 8px;">
+                                </div>
+                            </div>
+                            <div class="mt-2" id="editImagePreview" style="display: none;">
+                                <label class="form-label text-primary">New Image Preview:</label>
+                                <div>
+                                    <img id="editPreviewImg" src="#" alt="Room Image Preview" style="max-width: 100%; max-height: 150px; border-radius: 8px;">
+                                    <button type="button" class="btn btn-sm btn-outline-danger mt-2" onclick="removeModalImagePreview('edit_room_image', 'editImagePreview')">
+                                        <i class="fas fa-times"></i> Remove
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     </div>
                     <div class="modal-footer">
@@ -234,12 +286,29 @@
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script>
-        function editRoom(id, name, number, capacity, type) {
+        function editRoom(id, name, number, capacity, type, description, equipment, imageUrl) {
             document.getElementById('edit_room_id').value = id;
             document.getElementById('edit_room_name').value = name;
             document.getElementById('edit_room_number').value = number;
             document.getElementById('edit_capacity').value = capacity;
             document.getElementById('edit_room_type').value = type;
+            document.getElementById('edit_description').value = description || '';
+            document.getElementById('edit_equipment').value = equipment || '';
+            
+            // Handle current image display
+            const currentImageDiv = document.getElementById('editCurrentImage');
+            const currentImg = document.getElementById('editCurrentImg');
+            
+            if (imageUrl && imageUrl !== 'None' && imageUrl !== '') {
+                currentImg.src = imageUrl;
+                currentImageDiv.style.display = 'block';
+            } else {
+                currentImageDiv.style.display = 'none';
+            }
+            
+            // Reset preview
+            document.getElementById('editImagePreview').style.display = 'none';
+            document.getElementById('edit_room_image').value = '';
             
             var editModal = new bootstrap.Modal(document.getElementById('editRoomModal'));
             editModal.show();
@@ -251,6 +320,69 @@
             
             var deleteModal = new bootstrap.Modal(document.getElementById('deleteRoomModal'));
             deleteModal.show();
+        }
+        
+        // Image preview functions for modals
+        function previewModalImage(input, previewId) {
+            const file = input.files[0];
+            const previewDiv = document.getElementById(previewId);
+            const previewImg = previewId === 'addImagePreview' ? 
+                document.getElementById('addPreviewImg') : 
+                document.getElementById('editPreviewImg');
+            
+            if (file) {
+                // Validate file type
+                if (!file.type.match('image.*')) {
+                    alert('Please select a valid image file (JPEG, PNG, GIF)');
+                    input.value = '';
+                    return;
+                }
+                
+                // Validate file size (5MB limit)
+                if (file.size > 5 * 1024 * 1024) {
+                    alert('Image size should be less than 5MB');
+                    input.value = '';
+                    return;
+                }
+                
+                const reader = new FileReader();
+                reader.onload = function(e) {
+                    previewImg.src = e.target.result;
+                    previewDiv.style.display = 'block';
+                    
+                    // Hide current image when editing
+                    if (previewId === 'editImagePreview') {
+                        document.getElementById('editCurrentImage').style.display = 'none';
+                    }
+                };
+                reader.readAsDataURL(file);
+            } else {
+                previewDiv.style.display = 'none';
+                
+                // Show current image when editing
+                if (previewId === 'editImagePreview') {
+                    const currentImageDiv = document.getElementById('editCurrentImage');
+                    if (currentImageDiv.querySelector('img').src !== '#') {
+                        currentImageDiv.style.display = 'block';
+                    }
+                }
+            }
+        }
+        
+        function removeModalImagePreview(inputId, previewId) {
+            const input = document.getElementById(inputId);
+            const previewDiv = document.getElementById(previewId);
+            
+            input.value = '';
+            previewDiv.style.display = 'none';
+            
+            // Show current image when editing
+            if (previewId === 'editImagePreview') {
+                const currentImageDiv = document.getElementById('editCurrentImage');
+                if (currentImageDiv.querySelector('img').src !== '#') {
+                    currentImageDiv.style.display = 'block';
+                }
+            }
         }
     </script>
 

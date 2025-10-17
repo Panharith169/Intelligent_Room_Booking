@@ -1,7 +1,18 @@
-Django==4.2.7
+django-allauth
+requests
+google-api-python-clientDjango==4.2.7
 PyMySQL==1.1.0
 python-decouple==3.8
 Pillow==10.4.0
 gunicorn==21.2.0
 whitenoise==6.6.0
 cryptography==42.0.0
+django-allauth
+django-allauth[google]
+social-auth-app-django
+# Analytics dependencies (optional) - install if you want forecasting features
+pandas>=2.0.0
+scikit-learn>=1.2.0
+prophet>=1.1.1; platform_system != 'Windows'  # Prophet may have platform-specific requirements
+prophet; platform_system == 'Windows'
+matplotlib>=3.8.0

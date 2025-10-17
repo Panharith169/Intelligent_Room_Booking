@@ -55,9 +55,14 @@ urlpatterns = [
     path('bookings/<int:booking_id>/modify/', views.modify_booking, name='modify_booking'),
     path('quick-book/<int:room_id>/', views.quick_book, name='quick_book'),
     path('calendar/', views.booking_calendar, name='booking_calendar'),
-    
+
     # AJAX endpoints
     path('api/check-availability/', views.check_room_availability, name='check_room_availability'),
     path('api/rooms-availability/', views.rooms_api_availability, name='rooms_api_availability'),
+    path('api/check-room-availability-ajax/', views.check_room_availability_ajax, name='check_room_availability_ajax'),
     path('check-availability/', views.check_availability, name='check_availability'),
+
+    # Booking schedule URLs
+    path('schedule/', views.booking_schedule_by_day, name='booking_schedule_by_day'),
+    path('schedule/room/<int:room_id>/', views.booking_schedule_by_room, name='booking_schedule_by_room'),
 ]

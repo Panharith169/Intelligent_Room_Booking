@@ -71,19 +71,30 @@ class CustomUserAdmin(UserAdmin):
 class RoomAdmin(admin.ModelAdmin):
     """Admin configuration for Room"""
     
+    def room_image_thumb(self, obj):
+        if obj.image:
+            return format_html('<img src="{}" style="height:48px; width:auto; border-radius:6px; object-fit:cover;" />', obj.image.url)
+        return format_html('<span style="color:#888;">No image</span>')
+    room_image_thumb.short_description = 'Image'
+
     list_display = (
-        'name', 
-        'room_number', 
-        'room_type', 
-        'capacity', 
+        'room_image_thumb',
+        'name',
+        'room_number',
+        'building_name',
+        'building_type',
+        'room_type',
+        'capacity',
         'availability_status',
         'is_available',
         'is_bookable_status'
     )
     
     list_filter = (
-        'room_type', 
-        'availability_status', 
+        'building_name',
+        'building_type',
+        'room_type',
+        'availability_status',
         'is_available',
         'created_at'
     )
@@ -94,7 +105,7 @@ class RoomAdmin(admin.ModelAdmin):
     
     fieldsets = (
         ('Basic Information', {
-            'fields': ('name', 'room_number', 'room_type', 'capacity')
+            'fields': ('name', 'room_number', 'building_name', 'building_type', 'room_type', 'capacity', 'image')
         }),
         ('Details', {
             'fields': ('description', 'equipment')

@@ -8,6 +8,42 @@ from datetime import timedelta, datetime, time
 
 
 class Room(models.Model):
+    BUILDING_NAME_CHOICES = [
+        ('A', 'Building A'),
+        ('B', 'Building B'),
+        ('C', 'Building C'),
+        ('D', 'Building D'),
+        ('E', 'Building E'),
+        ('F', 'Building F'),
+        ('G', 'Building G'),
+        ('H', 'Building H'),
+        ('I', 'Building I'),
+        ('J', 'Building J'),
+        ('other', 'Other'),
+    ]
+
+    building_name = models.CharField(
+        max_length=20,
+        choices=BUILDING_NAME_CHOICES,
+        default='A',
+        help_text='Specific building name (e.g., Building A, B, etc.)'
+    )
+    BUILDING_TYPE_CHOICES = [
+        ('main', 'Main Building'),
+        ('science', 'Science Building'),
+        ('library', 'Library'),
+        ('lab', 'Laboratory'),
+        ('office', 'Office'),
+        ('auditorium', 'Auditorium'),
+        ('other', 'Other'),
+    ]
+
+    building_type = models.CharField(
+        max_length=20,
+        choices=BUILDING_TYPE_CHOICES,
+        default='main',
+        help_text='Type of building (e.g., Main, Science, Library, etc.)'
+    )
     """Room model for managing bookable rooms"""
     image = models.ImageField(upload_to='room_images/', blank=True, null=True)
     
@@ -35,8 +71,7 @@ class Room(models.Model):
     
     room_number = models.CharField(
         max_length=50,
-        unique=True,
-        help_text='Unique room number'
+        help_text='Room number or code (can be any text, duplicates allowed)'
     )
     
     capacity = models.PositiveIntegerField(
@@ -89,7 +124,7 @@ class Room(models.Model):
     
     def clean(self):
         """Custom validation for room"""
-        if self.capacity < 1:
+        if self.capacity and self.capacity < 1:
             raise ValidationError({'capacity': 'Capacity must be at least 1.'})
         
         if self.room_number:
@@ -120,6 +155,42 @@ class Room(models.Model):
         )
         
         return not conflicts.exists()
+    
+    def get_available_slots(self, date, duration_hours=1):
+        """Get available time slots for a specific date"""
+        from datetime import time, timedelta
+        
+        # Business hours: 8 AM to 6 PM
+        start_hour = 8
+        end_hour = 18
+        
+        available_slots = []
+        current_time = time(start_hour, 0)
+        
+        while current_time.hour < end_hour:
+            slot_start = timezone.make_aware(
+                datetime.combine(date, current_time)
+            )
+            slot_end = slot_start + timedelta(hours=duration_hours)
+            
+            # Check if this slot goes beyond business hours
+            if slot_end.time() > time(end_hour, 0):
+                break
+            
+            # Check if slot is available
+            if self.is_available_at(slot_start, slot_end):
+                available_slots.append({
+                    'start': slot_start,
+                    'end': slot_end,
+                    'start_time': slot_start.strftime('%I:%M %p'),
+                    'end_time': slot_end.strftime('%I:%M %p')
+                })
+            
+            # Move to next hour
+            next_hour = (current_time.hour + 1) % 24
+            current_time = time(next_hour, 0)
+        
+        return available_slots
     
     def get_next_booking(self):
         """Get the next upcoming booking for this room"""
@@ -354,7 +425,7 @@ class Booking(models.Model):
     status = models.CharField(
         max_length=20,
         choices=STATUS_CHOICES,
-        default='pending',
+        default='confirmed',  # Direct confirmation - no pending approval needed
         help_text='Current booking status'
     )
     
@@ -365,6 +436,28 @@ class Booking(models.Model):
     
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    
+    # Google Calendar integration fields (disabled for now)
+    calendar_sync_enabled = models.BooleanField(
+        default=False,
+        help_text='Whether to sync this booking with Google Calendar'
+    )
+    google_event_id = models.CharField(
+        max_length=255,
+        blank=True,
+        null=True,
+        help_text='Google Calendar event ID'
+    )
+    google_event_link = models.URLField(
+        blank=True,
+        null=True,
+        help_text='Link to Google Calendar event'
+    )
+    calendar_last_synced = models.DateTimeField(
+        blank=True,
+        null=True,
+        help_text='Last time this booking was synced with Google Calendar'
+    )
     
     # Custom manager
     objects = BookingManager()
@@ -432,8 +525,14 @@ class Booking(models.Model):
             overlapping_bookings = overlapping_bookings.exclude(pk=self.pk)
         
         if overlapping_bookings.exists():
+            # Get details of the conflicting booking for better error message
+            conflict = overlapping_bookings.first()
+            conflict_start = conflict.start_time.strftime('%B %d, %Y at %I:%M %p')
+            conflict_end = conflict.end_time.strftime('%I:%M %p')
+            conflict_user = conflict.user.get_full_name() or conflict.user.username
+            
             raise ValidationError({
-                'start_time': 'This room is already booked for the selected time period.'
+                'start_time': f'This room is already booked by {conflict_user} from {conflict_start} to {conflict_end}. Please choose a different time slot.'
             })
     
     def save(self, *args, **kwargs):

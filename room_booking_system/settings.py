@@ -21,7 +21,15 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'accounts.apps.AccountsConfig',  # Your accounts app
     'booking',  # Your booking app
+    'django.contrib.sites',
+    'allauth',
+    'allauth.account',
+    'allauth.socialaccount',
+    'allauth.socialaccount.providers.google',
+    
 ]
+
+SITE_ID = 1
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
@@ -29,6 +37,7 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'allauth.account.middleware.AccountMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -47,6 +56,7 @@ TEMPLATES = [
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
                 'booking.context_processors.room_types',  # Add booking context
+                'booking.context_processors.active_announcements',  # Add announcements globally
             ],
         },
     },
@@ -109,10 +119,12 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 # ✅ Custom user model (FIXED - only one declaration)
 AUTH_USER_MODEL = 'accounts.User'
 
-# ✅ Auth redirect settings (FIXED - removed duplicates)
+
+
+# Auth redirect settings for Allauth
 LOGIN_URL = '/accounts/login/'
-LOGIN_REDIRECT_URL = '/accounts/dashboard/'
-LOGOUT_REDIRECT_URL = '/accounts/login/'
+LOGIN_REDIRECT_URL = '/accounts/setting/'
+ACCOUNT_LOGOUT_REDIRECT_URL = '/accounts/login/'
 
 # ✅ Email backend for development
 EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
@@ -127,3 +139,71 @@ ADMIN_EMAIL = 'admin@rupp.edu.kh'
 # EMAIL_USE_TLS = True
 # EMAIL_HOST_USER = 'your-email@gmail.com'
 # EMAIL_HOST_PASSWORD = 'your-app-password'
+
+
+AUTHENTICATION_BACKENDS = [
+    'django.contrib.auth.backends.ModelBackend',
+    'allauth.account.auth_backends.AuthenticationBackend',
+]
+
+# Google provider settings for django-allauth
+SOCIALACCOUNT_PROVIDERS = {
+    'google': {
+        'SCOPE': [
+            'profile',
+            'email',
+            'https://www.googleapis.com/auth/calendar',  # Full calendar access
+        ],
+        'AUTH_PARAMS': {
+            'access_type': 'offline',  # Changed to offline to get refresh tokens
+            'prompt': 'consent',  # Force consent screen to get refresh token
+        },
+        'OAUTH_PKCE_ENABLED': True,
+        # Allow any Google account (no domain restrictions)
+        'VERIFIED_EMAIL': True,
+        'VERSION': 'v2',  # Use Google OAuth v2
+    }
+}
+
+# AllAuth settings (updated for latest version)
+ACCOUNT_LOGIN_METHODS = {'email'}
+ACCOUNT_SIGNUP_FIELDS = ['email*', 'password1*', 'password2*']
+ACCOUNT_EMAIL_VERIFICATION = 'optional'  # Change to 'mandatory' for production
+ACCOUNT_UNIQUE_EMAIL = True
+ACCOUNT_LOGIN_ON_PASSWORD_RESET = True
+ACCOUNT_LOGOUT_ON_PASSWORD_CHANGE = False
+ACCOUNT_PRESERVE_USERNAME_CASING = False
+ACCOUNT_SESSION_REMEMBER = True
+ACCOUNT_RATE_LIMITS = {
+    'login_failed': '5/5m',  # 5 attempts per 5 minutes
+}
+
+# Social account settings - Open for all Google accounts
+SOCIALACCOUNT_AUTO_SIGNUP = True  # Automatically create accounts for new Google users
+SOCIALACCOUNT_EMAIL_VERIFICATION = 'none'  # Skip email verification for Google accounts
+SOCIALACCOUNT_QUERY_EMAIL = True  # Always ask for email permission
+SOCIALACCOUNT_LOGIN_ON_GET = True  # Allow login via GET request
+SOCIALACCOUNT_STORE_TOKENS = True  # Store access tokens for Google Calendar integration
+SOCIALACCOUNT_ADAPTER = 'accounts.adapters.CustomSocialAccountAdapter'
+
+# Allow any email domain for Google OAuth (no restrictions)
+SOCIALACCOUNT_EMAIL_REQUIRED = True
+SOCIALACCOUNT_EMAIL_AUTHENTICATION = True
+SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT = True  # Auto-connect to existing accounts with same email
+
+# Additional settings to help with redirect URI
+ACCOUNT_DEFAULT_HTTP_PROTOCOL = 'http'  # Use http for local development
+
+# Custom adapter for handling Google signup
+SOCIALACCOUNT_ADAPTER = 'accounts.adapters.CustomSocialAccountAdapter'
+
+# ✅ PUBLIC ACCESS SETTINGS - Allow anyone to sign in with Google
+# These settings ensure your app works for ALL Google users once OAuth is published
+SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT = True  # Auto-connect accounts with same email
+ACCOUNT_EMAIL_VERIFICATION = 'none'  # No email verification required for public access
+SOCIALACCOUNT_EMAIL_VERIFICATION = 'none'  # No email verification for Google users
+
+# ✅ Production-ready settings for Google OAuth
+# When you deploy, these settings allow unlimited public access
+SOCIALACCOUNT_LOGIN_ON_GET = True  # Allow login via GET requests
+ACCOUNT_LOGOUT_ON_GET = True  # Allow logout via GET requests

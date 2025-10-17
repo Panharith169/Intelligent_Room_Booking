@@ -11,9 +11,12 @@
     <link rel="stylesheet" href="{% static 'AdminPage/css/manageRooms.css' %}">
     <link rel="stylesheet" href="{% static 'AdminPage/css/disable-bulk-actions.css' %}">
 </head>
-<body data-page="user-management" data-url="{{ request.path }}">>
+
+<body data-page="user-management" data-url="{{ request.path }}">
     <!-- Header -->
-    {% include 'AdminPage/includes/admin_header.html' %}
+    <div style="margin-top:0;padding-top:0;">
+        {% include 'AdminPage/includes/admin_header.html' %}
+    </div>
 
     <!-- Messages -->
     {% if messages %}

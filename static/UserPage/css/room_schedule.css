@@ -1,0 +1,35 @@
+/* room_schedule.css - Custom styles for Room Booking Calendar */
+.fc { font-family: 'Google Sans', Roboto, Arial, sans-serif; }
+.fc-header-toolbar { padding: 0 !important; margin-bottom: 0 !important; }
+.fc-toolbar-chunk { display: flex; align-items: center; }
+.fc-daygrid-day { background: white; border: 1px solid #dadce0; }
+.fc-daygrid-day:hover { background: #f8f9fa; }
+.fc-day-today { background: #e8f0fe !important; border-radius: 50%; box-shadow: 0 0 0 2px #1a73e8; }
+.fc-col-header-cell.fc-day-today { color: #1a73e8 !important; font-weight: bold; border-radius: 50%; background: #fff; }
+.fc-timegrid-axis-frame { font-weight: 600; color: #1a73e8; }
+.fc-timegrid-slot-label { font-size: 15px; color: #70757a; font-weight: 500; }
+.fc-timegrid-slot { background: #fff; }
+.fc-timegrid-slot.fc-timegrid-slot-lane { border-bottom: 1px solid #e0e0e0; }
+.fc-event { background: #2563eb !important; color: #fff !important; border-radius: 8px !important; font-weight: 600; box-shadow: 0 2px 8px rgba(60,64,67,0.10); }
+.fc-event .fc-event-title { font-weight: 600; }
+.fc-event .fc-event-time { font-size: 12px; font-weight: 500; }
+.fc-timegrid-now-indicator-line { background: #ea4335 !important; height: 2px !important; }
+.fc-timegrid-now-indicator-arrow { border-top: 8px solid #ea4335 !important; }
+.fc-timegrid-now-indicator { z-index: 10; }
+.fc-timegrid-slot-label-cushion { font-size: 13px; }
+.fc-timegrid-axis-frame:before { content: 'GMT+07'; display: block; color: #1a73e8; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+.google-btn { border: 1px solid #dadce0; border-radius: 4px; padding: 8px 16px; background: white; color: #3c4043; font-size: 14px; font-weight: 500; cursor: pointer; transition: all 0.2s; }
+.google-btn:hover { box-shadow: 0 1px 2px rgba(60, 64, 67, 0.3), 0 1px 3px 1px rgba(60, 64, 67, 0.15); }
+.google-btn.active { background: #1a73e8; color: white; border-color: #1a73e8; }
+.sidebar-mini-calendar { border: 1px solid #dadce0; border-radius: 8px; overflow: hidden; margin-bottom: 16px; }
+.sidebar-mini-calendar .fc-header-toolbar { background: #f8f9fa; padding: 8px 12px !important; border-bottom: 1px solid #dadce0; }
+.booking-event-blue { background: #1a73e8; color: white; }
+.booking-event-green { background: #34a853; color: white; }
+.booking-event-red { background: #ea4335; color: white; }
+.booking-event-yellow { background: #fbbc05; color: #202124; }
+.booking-event-purple { background: #9c27b0; color: white; }
+.booking-event-orange { background: #ff9800; color: white; }
+.booking-event-gray { background: #9aa0a6; color: white; }
+#floatingCreateBtn { position: fixed; right: 32px; bottom: 32px; z-index: 100; background: #1a73e8; color: white; border-radius: 50%; width: 56px; height: 56px; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 16px rgba(60,64,67,0.18); font-size: 2em; cursor: pointer; border: none; }
+#floatingCreateBtn:hover { background: #1765c1; }
+#bookingModal .modal-content { border-radius: 16px; box-shadow: 0 8px 32px rgba(60,64,67,0.18); padding: 24px; }

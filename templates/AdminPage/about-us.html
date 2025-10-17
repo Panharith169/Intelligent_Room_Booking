@@ -2,6 +2,21 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+    <style>
+    @media (max-width: 600px) {
+        body, html { font-size: 15px; padding: 0; margin: 0; }
+        .header, .about-header { flex-direction: column; align-items: flex-start; padding: 10px 5px; }
+        .about-logo img, .logo img { width: 40px; height: 40px; }
+        .about-logo div, .logo div { font-size: 1.1em; }
+        .nav { flex-direction: column; width: 100%; }
+        .nav-item { display: block; width: 100%; padding: 10px 0; text-align: left; }
+        .container { padding: 5px; }
+        .about-header h1 { font-size: 1.2em; }
+        .team-grid { grid-template-columns: 1fr; gap: 10px; }
+        .team-member { padding: 10px; }
+        .alert { font-size: 1em; }
+    }
+    </style>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>About Us | RUPP Room Booking System</title>
@@ -34,7 +49,7 @@
                         <div class="member-photo">
                             <img src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSt08ADSBsRRxQ2xzvxjADA0SCVuwEwY6gASg&s" alt="Thun Samaol">
                         </div>
-                        <div class="member-name">Thun Samaol</div>
+                        <div class="member-name">Chhoun Oudom</div>
                         <div class="member-role">Lead Developer</div>
                         <div class="member-bio">Responsible for system architecture and backend development</div>
                     </div>
@@ -43,7 +58,7 @@
                             <img src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSt08ADSBsRRxQ2xzvxjADA0SCVuwEwY6gASg&s" alt="Ly Panharith">
                         </div>
                         <div class="member-name">Ly Panharith</div>
-                        <div class="member-role">Backend Developer</div>
+                        <div class="member-role">Full Stack Developer</div>
                         <div class="member-bio">Specializes in database design and API development</div>
                     </div>
                     <div class="team-member">
@@ -58,7 +73,7 @@
                         <div class="member-photo">
                             <img src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSt08ADSBsRRxQ2xzvxjADA0SCVuwEwY6gASg&s" alt="Chhoun Oudom">
                         </div>
-                        <div class="member-name">Chhoun Oudom</div>
+                        <div class="member-name">Thun Samaol</div>
                         <div class="member-role">UI/UX Designer</div>
                         <div class="member-bio">Designs intuitive user experiences and interfaces</div>
                     </div>
@@ -111,28 +126,7 @@
                 </div>
             </div>
 
-            <!-- Stats Section -->
-            <div class="stats-section">
-                <h2>System Statistics</h2>
-                <div class="stats-grid">
-                    <div class="stat-item">
-                        <div class="stat-number">25+</div>
-                        <div class="stat-label">Rooms Available</div>
-                    </div>
-                    <div class="stat-item">
-                        <div class="stat-number">500+</div>
-                        <div class="stat-label">Active Users</div>
-                    </div>
-                    <div class="stat-item">
-                        <div class="stat-number">1000+</div>
-                        <div class="stat-label">Bookings Made</div>
-                    </div>
-                    <div class="stat-item">
-                        <div class="stat-number">24/7</div>
-                        <div class="stat-label">System Availability</div>
-                    </div>
-                </div>
-            </div>
+            
 
             <!-- Contact Section -->
             <div class="contact-section">

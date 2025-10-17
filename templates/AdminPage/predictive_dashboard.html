@@ -1,0 +1,273 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Analytics Dashboard - Admin</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css" rel="stylesheet">
+    <link rel="stylesheet" href="{% static 'AdminPage/css/adminHomePage.css' %}">
+    <style>
+        .chart-placeholder {
+            height: 420px;
+            border: 2px dashed #e3e7f9;
+            border-radius: 12px;
+            display:flex;
+            align-items:center;
+            justify-content:center;
+            color:#6b7280;
+            background:#fafcff;
+        }
+    </style>
+</head>
+<body>
+    {% include 'AdminPage/includes/admin_header.html' %}
+    <main class="container mt-5 pt-4">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <div>
+                <h2>Predictive Analytics Dashboard</h2>
+                <small class="text-muted">Using historical bookings to forecast demand</small>
+            </div>
+            <div class="d-flex gap-2 align-items-center">
+                <button id="recomputeBtn" class="btn btn-sm btn-outline-primary">Recompute Now</button>
+                <button id="exportCsvBtn" class="btn btn-sm btn-outline-secondary">Export CSV</button>
+            </div>
+        </div>
+
+        <div class="card mb-3 p-3">
+            <div class="row g-2">
+                <div class="col-auto">
+                    <label class="form-label">Building </label>
+                    <select id="buildingFilter" class="form-select">
+                        <option value="">All</option>
+                    </select>
+                </div>
+                <div class="col-auto">
+                    <label class="form-label">Room</label>
+                    <select id="roomFilter" class="form-select">
+                        <option value="">All</option>
+                    </select>
+                </div>
+                <div class="col-auto">
+                    <label class="form-label">Horizon</label>
+                    <select id="horizon" class="form-select">
+                        <option value="7">7 days</option>
+                        <option value="14">14 days</option>
+                    </select>
+                </div>
+                <div class="col-auto d-flex align-items-end">
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" id="showCI" checked>
+                        <label class="form-check-label" for="showCI">Show confidence bands</label>
+                    </div>
+                </div>
+                <div class="col-auto d-flex align-items-end">
+                    <button id="applyFiltersBtn" class="btn btn-primary">Apply Filters</button>
+                </div>
+                <div class="col-auto d-flex align-items-end">
+                    <div id="analyticsSpinner" style="display:none;">Loading...</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="row">
+            <div class="col-12 col-lg-8 mb-4">
+                <div class="card p-3">
+                    <h5>Demand Forecast (Next 7 days)</h5>
+                    <div id="demandChart" class="chart-placeholder">Loading chart...</div>
+                    <p class="mt-2 text-muted">This chart will show predicted room demand based on historical bookings.</p>
+                </div>
+            </div>
+            
+        </div>
+
+        <div class="col-12 col-lg-4 mb-4">
+    </main>
+
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script>
+        // Utility: CSV export
+        function exportToCsv(filename, rows) {
+            const processRow = (row) => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(',');
+            const csvContent = rows.map(processRow).join('\n');
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = filename;
+            link.style.display = 'none';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        }
+
+        let chartInstance = null;
+
+        async function fetchAnalytics({force=false, building='', room='', horizon=7} = {}){
+            const spinner = document.getElementById('analyticsSpinner');
+            spinner.style.display = 'inline';
+            try{
+                const qs = new URLSearchParams();
+                if (force) qs.set('force','1');
+                if (building) qs.set('building', building);
+                if (room) qs.set('room', room);
+                if (horizon) qs.set('horizon', horizon);
+                const url = '{% url "accounts:predictive_analytics_data" %}' + (qs.toString() ? ('?'+qs.toString()) : '');
+                const resp = await fetch(url, { credentials: 'same-origin' });
+                if (!resp.ok) throw new Error('Network response not ok');
+                const data = await resp.json();
+                spinner.style.display = 'none';
+                return data;
+            }catch(e){
+                spinner.style.display = 'none';
+                console.error(e);
+                throw e;
+            }
+        }
+
+        function renderChart(data){
+            const container = document.getElementById('demandChart');
+            container.innerHTML = '<canvas id="demandCanvas"></canvas>';
+            const ctx = document.getElementById('demandCanvas').getContext('2d');
+            const labels = data.labels || [];
+            const values = data.values || [];
+            const ci = data.confidence_intervals || null; // optional {lower:[], upper:[]}
+
+            const datasets = [{
+                label: 'Predicted demand',
+                data: values,
+                borderColor: '#4f46e5',
+                backgroundColor: 'rgba(79,70,229,0.12)',
+                fill: false,
+                tension: 0.2
+            }];
+
+            // Add CI band if present and showCI enabled
+            const showCI = document.getElementById('showCI').checked;
+            if (ci && showCI) {
+                datasets.push({
+                    label: 'Upper CI',
+                    data: ci.upper,
+                    borderColor: 'rgba(79,70,229,0)',
+                    backgroundColor: 'rgba(79,70,229,0.06)',
+                    fill: '+1',
+                    pointRadius: 0,
+                });
+                datasets.push({
+                    label: 'Lower CI',
+                    data: ci.lower,
+                    borderColor: 'rgba(79,70,229,0)',
+                    backgroundColor: 'rgba(79,70,229,0.06)',
+                    fill: '-1',
+                    pointRadius: 0,
+                });
+            }
+
+            if (chartInstance) chartInstance.destroy();
+            chartInstance = new Chart(ctx, {
+                type: 'line',
+                data: { labels, datasets },
+                options: { responsive: true, plugins: { legend: { display: true } } }
+            });
+        }
+
+        async function loadAndRender({force=false, building='', room='', horizon=7} = {}){
+            try{
+                const data = await fetchAnalytics({force, building, room, horizon});
+                renderChart(data);
+                // populate top rooms list
+                const topRooms = document.getElementById('topRoomsList');
+                topRooms.innerHTML = '';
+                (data.top_rooms || []).forEach(r => {
+                    const li = document.createElement('li');
+                    li.className = 'list-group-item';
+                    li.textContent = `${r.name} — ${Math.round(r.predicted_usage * 100)}% predicted usage`;
+                    topRooms.appendChild(li);
+                });
+            }catch(e){
+                const container = document.getElementById('demandChart');
+                container.innerHTML = '<div class="p-4">Unable to load analytics data.</div>';
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', function(){
+            const computeBtn = document.getElementById('recomputeBtn');
+            const exportBtn = document.getElementById('exportCsvBtn');
+            const applyBtn = document.getElementById('applyFiltersBtn');
+
+            computeBtn.onclick = async () => {
+                computeBtn.disabled = true;
+                computeBtn.textContent = 'Recomputing...';
+                try{
+                    await loadAndRender({force:true});
+                }catch(_){}
+                computeBtn.disabled = false;
+                computeBtn.textContent = 'Recompute Now';
+            };
+
+            exportBtn.onclick = function(){
+                if (!chartInstance) return alert('No data to export');
+                const labels = chartInstance.data.labels;
+                const datasets = chartInstance.data.datasets.filter(ds => ds.label === 'Predicted demand');
+                const rows = [['date','predicted_demand']];
+                for(let i=0;i<labels.length;i++) rows.push([labels[i], datasets[0].data[i]]);
+                exportToCsv('predicted_demand.csv', rows);
+            };
+
+            applyBtn.onclick = function(){
+                const building = document.getElementById('buildingFilter').value;
+                const room = document.getElementById('roomFilter').value;
+                const horizon = document.getElementById('horizon').value || 7;
+                loadAndRender({force:false, building, room, horizon});
+            };
+
+            async function populateFilters(){
+                try{
+                    const bresp = await fetch('{% url "accounts:predictive_analytics_buildings" %}', {credentials:'same-origin'});
+                    if (bresp.ok){
+                        const bdata = await bresp.json();
+                        const bsel = document.getElementById('buildingFilter');
+                        (bdata.buildings||[]).forEach(b=>{
+                            const opt = document.createElement('option'); opt.value = b.name; opt.textContent = b.name; bsel.appendChild(opt);
+                        });
+                    }
+                    const rresp = await fetch('{% url "accounts:predictive_analytics_rooms" %}', {credentials:'same-origin'});
+                    if (rresp.ok){
+                        const rdata = await rresp.json();
+                        const rsel = document.getElementById('roomFilter');
+                        (rdata.rooms||[]).forEach(r=>{
+                            const opt = document.createElement('option'); opt.value = r.id; opt.textContent = `${r.name} (${r.room_number})`; rsel.appendChild(opt);
+                        });
+                    }
+                }catch(e){
+                    console.error('Failed to populate filters', e);
+                }
+            }
+
+            // when building changes, repopulate rooms scoped to building
+            document.getElementById('buildingFilter').addEventListener('change', async function(){
+                const b = this.value;
+                const rsel = document.getElementById('roomFilter');
+                // clear except 'All'
+                rsel.querySelectorAll('option:not([value=""])').forEach(o=>o.remove());
+                try{
+                    const url = '{% url "accounts:predictive_analytics_rooms" %}' + (b ? ('?building='+encodeURIComponent(b)) : '');
+                    const resp = await fetch(url, {credentials:'same-origin'});
+                    if (resp.ok){
+                        const data = await resp.json();
+                        (data.rooms||[]).forEach(r=>{
+                            const opt = document.createElement('option'); opt.value = r.id; opt.textContent = `${r.name} (${r.room_number})`; rsel.appendChild(opt);
+                        });
+                    }
+                }catch(e){ console.error(e); }
+            });
+
+            // populate filters on load
+            populateFilters();
+
+            // initial load
+            loadAndRender();
+        });
+    </script>
+</body>
+</html>
